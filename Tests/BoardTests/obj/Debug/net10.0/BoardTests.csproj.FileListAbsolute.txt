@@ -1,0 +1,6 @@
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.csproj.AssemblyReference.cache
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.AssemblyInfoInputs.cache
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.AssemblyInfo.cs
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.csproj.CoreCompileInputs.cache
+C:\Users\otsuki ryusei\Desktop\ChessGame\Tests\BoardTests\obj\Debug\net10.0\BoardTests.sourcelink.json

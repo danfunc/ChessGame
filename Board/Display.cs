@@ -19,16 +19,16 @@ public static class Display
 
             for (int x = 0; x < 8; x++)
             {
-                PieceKind? kind =
-                    board.KindAt(new Square(x, y));
+                Piece? piece = board.PieceAt(new Square(x, y));
+                PieceKind? kind = board.KindAt(new Square(x, y));
 
-                if (kind == null)
+                if (piece == null || kind == null)
                 {
                     Console.Write(". ");
                 }
                 else
                 {
-                    Console.Write(PieceToChar(kind.Value) + " ");
+                    Console.Write(PieceToChar(piece, kind.Value) + " ");
                 }
             }
 
@@ -36,9 +36,9 @@ public static class Display
         }
     }
 
-    private static char PieceToChar(PieceKind kind)
+    private static char PieceToChar(Piece piece, PieceKind kind)
     {
-        return kind switch
+        char symbol = kind switch
         {
             PieceKind.King => 'K',
             PieceKind.Queen => 'Q',
@@ -48,5 +48,6 @@ public static class Display
             PieceKind.Pawn => 'P',
             _ => '?'
         };
+        return piece.Color == PlayerColor.White ? symbol : char.ToLower(symbol);
     }
 }
