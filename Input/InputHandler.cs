@@ -52,6 +52,9 @@ public class InputHandler
             case "quit":
                 result = new InputResult(InputType.Quit);
                 return true;
+            case "q":
+                result = new InputResult(InputType.Quit);
+                return true;
         }
 
         int fromX, fromY, toX, toY;

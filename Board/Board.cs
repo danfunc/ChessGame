@@ -2,7 +2,7 @@
 
 /// <summary>
 /// チェスの盤面状態を管理するクラス。
-/// 配列は [y, x] 添字で管理し、白は y=0,1、黒は y=7,6 に配置する。
+/// 配列は [y, x] 添字で管理し、白は y=7,6、黒は y=0,1 に配置する。
 /// <see cref="Piece.GetMoveArea"/> の戻り値は [y, x] 添字の 8x8 配列と仮定する。
 /// </summary>
 public class Board : IBoard
@@ -48,10 +48,10 @@ public class Board : IBoard
             }
         }
 
-        PlaceBackRank(y: 0, PlayerColor.White);
-        PlacePawnRank(y: 1, PlayerColor.White);
-        PlacePawnRank(y: 6, PlayerColor.Black);
-        PlaceBackRank(y: 7, PlayerColor.Black);
+        PlaceBackRank(y: 7, PlayerColor.White);
+        PlacePawnRank(y: 6, PlayerColor.White);
+        PlacePawnRank(y: 1, PlayerColor.Black);
+        PlaceBackRank(y: 0, PlayerColor.Black);
 
         var copy = new Piece?[8, 8];
         Array.Copy(_pieces, copy, _pieces.Length);
