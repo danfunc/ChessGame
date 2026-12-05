@@ -33,16 +33,25 @@ while (true)
     Square to = new Square(move.ToX, move.ToY);
 
     Piece? selectedPiece = board.PieceAt(from);
-    if(selectedPiece.Color != turn.CurrentPlayer)
+   
+    if(selectedPiece == null)
+    {
+        Console.WriteLine("移動元に駒がありません");
+        Console.ReadKey();
+        continue;
+    }
+     if(selectedPiece.Color != turn.CurrentPlayer)
     {
         Console.WriteLine("自分の駒を選択してください");
         Console.ReadKey();
         continue;
     }
 
-    if(board.PieceAt(from) == null)
+
+    MoveCheck check = board.CanMove(from, to, turn.CurrentPlayer);
+    if(!check.IsLegal)
     {
-        Console.WriteLine("移動元に駒がありません");
+        Console.WriteLine("その移動はできません");
         Console.ReadKey();
         continue;
     }

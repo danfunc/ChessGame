@@ -189,7 +189,7 @@ public class Board : IBoard
 
     private bool IsLegalPawnMove(Piece pawn, Square from, Square to, int dx, int dy, Piece? target)
     {
-        int forward = pawn.Color == PlayerColor.White ? 1 : -1;
+        int forward = pawn.Color == PlayerColor.White ? -1 : 1;
 
         if (dx == 0)
         {
@@ -209,11 +209,19 @@ public class Board : IBoard
                 return false;
             }
 
+            bool initialPosition =
+            (pawn.Color == PlayerColor.White && from.Y == 6)
+             || (pawn.Color == PlayerColor.Black && from.Y == 1);
+
             if (dy == 2 * forward)
             {
+                if (!initialPosition)
+                {
+                    return false;
+                }
+
                 return _pieces[from.Y + forward, from.X] is null;
             }
-
             return true;
         }
 
