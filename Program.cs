@@ -4,13 +4,17 @@ board.Initialize();
 
 InputHandler inputHandler = new InputHandler();
 
+Turn turn = new Turn();
+
 while (true)
 {
     Console.Clear();
     Display.DisplayBoard(board);
+    Console.WriteLine();
+    Console.WriteLine($"{turn.CurrentPlayer}のターンです");
     Console.WriteLine("qを押すとゲーム終了");
 
-    InputResult result = inputHandler.ReadInput(PlayerColor.White);
+    InputResult result = inputHandler.ReadInput(turn.CurrentPlayer);
 
     
     if (result.Type == InputType.Quit)
@@ -27,13 +31,25 @@ while (true)
 
     Square from = new Square(move.FromX, move.FromY);
     Square to = new Square(move.ToX, move.ToY);
-    if (board.PieceAt(from) == null)
+
+    Piece? selectedPiece = board.PieceAt(from);
+    if(selectedPiece.Color != turn.CurrentPlayer)
+    {
+        Console.WriteLine("自分の駒を選択してください");
+        Console.ReadKey();
+        continue;
+    }
+
+    if(board.PieceAt(from) == null)
     {
         Console.WriteLine("移動元に駒がありません");
         Console.ReadKey();
         continue;
     }
+    
     board.CommitMove(from, to);
+
+    turn.NextTurn();
 
     PlayerColor? Winner = Judge.CheckWinner(board);
     if(Winner != null)
