@@ -12,14 +12,20 @@ while (true)
     Display.DisplayBoard(board);
     Console.WriteLine();
     Console.WriteLine($"{turn.CurrentPlayer}のターンです");
-    Console.WriteLine("qを押すとゲーム終了");
+    Console.WriteLine("qを押すと投了をして、ゲーム終了");
 
     InputResult result = inputHandler.ReadInput(turn.CurrentPlayer);
 
     
     if (result.Type == InputType.Quit)
     {
-        Console.WriteLine("ゲームを終了します。");
+        PlayerColor winner = Judge.Resign(turn.CurrentPlayer);
+
+        Console.WriteLine($"{turn.CurrentPlayer}が投了しました");
+        Console.WriteLine($"{winner}の勝利です");
+        Console.WriteLine("Enterキーで終了");
+        Console.ReadLine();
+
         break;
     }
 

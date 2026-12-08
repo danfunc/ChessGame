@@ -41,4 +41,11 @@ public static class Judge
 
         return null;
     }
+
+    public static PlayerColor Resign(PlayerColor loser)
+    {
+        return loser == PlayerColor.White
+            ? PlayerColor.Black
+            : PlayerColor.White;
+    }
 }
