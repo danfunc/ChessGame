@@ -1,14 +1,20 @@
-// コンソール入力を移動要求やコマンドへ変換します。
-// 盤面の参照・変更、合法手判定、手番変更は行いません。
+﻿// コンソール入力を座標やコマンドへ変換します。
+// 盤面の参照・変更、駒の選択可否、合法手判定、手番変更は行いません。
 public class InputHandler
 {
-    // 構文が正しい入力を返すまで繰り返します。入力終了はQuitとして返します。
-    public InputResult ReadInput(PlayerColor currentPlayer)
+    // 移動元だけを返します。呼び出し側でボードに選択可否を確認してください。
+    public InputResult ReadInput(PlayerColor currentPlayer) => ReadSquare(currentPlayer, null);
+
+    // ボードが承認した移動元を受け取り、移動先と合わせて移動要求を返します。
+    public InputResult ReadDestination(PlayerColor currentPlayer, Square from) => ReadSquare(currentPlayer, from);
+
+    private InputResult ReadSquare(PlayerColor currentPlayer, Square? from)
     {
         while (true)
         {
-            Console.WriteLine($"{currentPlayer}の入力: e2e4 または 4 1 4 3");
-            Console.WriteLine("昇格: e7e8q または 4 6 4 7 q（q/r/b/n） / help / undo / quit");
+            string stage = from.HasValue ? "移動先" : "移動元";
+            Console.WriteLine($"{currentPlayer}の{stage}: a1～h8の2文字で入力してください");
+            Console.WriteLine("help / undo / quit（qで投了）");
             Console.Write("> ");
 
             string? text = Console.ReadLine();
@@ -17,29 +23,39 @@ public class InputHandler
                 return new InputResult(InputType.Quit);
             }
 
-            if (TryParseInput(text, out InputResult? result, out string errorMessage)
-                && result != null)
+            if (!TryParseInput(text, out InputResult? result, out string errorMessage))
+            {
+                ShowError(errorMessage);
+                continue;
+            }
+
+            if (result!.Type != InputType.Source || !from.HasValue)
             {
                 return result;
             }
 
-            ShowError(errorMessage);
+            Square to = result.From!.Value;
+            if (from.Value == to)
+            {
+                ShowError("移動元と移動先は異なる座標を指定してください。");
+                continue;
+            }
+
+            return new InputResult(new MoveInput(from.Value.X, from.Value.Y, to.X, to.Y));
         }
     }
 
-    // 表示や盤面操作をせず解析します。失敗時はresultがnull、理由がerrorMessageに入ります。
+    // 表示や盤面操作をせず、単一の座標またはコマンドを解析します。
     public bool TryParseInput(string text, out InputResult? result, out string errorMessage)
     {
         result = null;
         errorMessage = "";
-
         if (string.IsNullOrWhiteSpace(text))
         {
-            errorMessage = "入力が空です。移動またはコマンドを入力してください。";
+            errorMessage = "入力が空です。座標またはコマンドを入力してください。";
             return false;
         }
 
-        // 今回はUCIとコマンドのみなので大文字も受理します。SANは対象外です。
         string input = text.Trim().ToLowerInvariant();
         switch (input)
         {
@@ -50,89 +66,22 @@ public class InputHandler
                 result = new InputResult(InputType.Undo);
                 return true;
             case "quit":
-                result = new InputResult(InputType.Quit);
-                return true;
             case "q":
                 result = new InputResult(InputType.Quit);
                 return true;
         }
 
-        int fromX, fromY, toX, toY;
-        char? promotion = null;
-        string[] parts = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-
-        if (parts.Length == 1)
+        if (!TryParseSquare(input, out int x, out int y))
         {
-            if (input.Length != 4 && input.Length != 5)
-            {
-                errorMessage = "UCI形式（e2e4）または数値座標（4 6 4 4）で入力してください。SAN形式は未対応です。";
-                return false;
-            }
-
-            if (!TryParseSquare(input.Substring(0, 2), out fromX, out fromY)
-                || !TryParseSquare(input.Substring(2, 2), out toX, out toY))
-            {
-                errorMessage = "UCIの座標はa1～h8で指定してください（例: e2e4）。";
-                return false;
-            }
-
-            if (input.Length == 5)
-            {
-                promotion = input[4];
-            }
-        }
-        else
-        {
-            if (parts.Length != 4 && parts.Length != 5)
-            {
-                errorMessage = "数値座標は「移動元X 移動元Y 移動先X 移動先Y」の順です。末尾に昇格文字も指定できます。";
-                return false;
-            }
-
-            if (!int.TryParse(parts[0], out fromX) || !int.TryParse(parts[1], out fromY)
-                || !int.TryParse(parts[2], out toX) || !int.TryParse(parts[3], out toY))
-            {
-                errorMessage = "数値座標は整数で入力してください。";
-                return false;
-            }
-
-            if (fromX < 0 || fromX > 7 || fromY < 0 || fromY > 7
-                || toX < 0 || toX > 7 || toY < 0 || toY > 7)
-            {
-                errorMessage = "数値座標のXとYは0～7で入力してください。";
-                return false;
-            }
-
-            if (parts.Length == 5)
-            {
-                if (parts[4].Length != 1)
-                {
-                    errorMessage = "昇格はq、r、b、nの1文字で指定してください。";
-                    return false;
-                }
-                promotion = parts[4][0];
-            }
-        }
-
-        if (promotion != null && promotion != 'q' && promotion != 'r'
-            && promotion != 'b' && promotion != 'n')
-        {
-            errorMessage = "昇格はq、r、b、nのいずれかを指定してください。";
+            errorMessage = "座標はa1～h8の2文字で指定してください（例: e2）。";
             return false;
         }
 
-        if (fromX == toX && fromY == toY)
-        {
-            errorMessage = "移動元と移動先は異なる座標を指定してください。";
-            return false;
-        }
-
-        result = new InputResult(new MoveInput(fromX, fromY, toX, toY, promotion));
+        result = new InputResult(new Square(x, y));
         return true;
     }
 
-    // 盤面の座標は白の側から見て左下 (a1) が原点です。a1 → (X=0, Y=0)、h8 → (X=7, Y=7)。
-    // 数値座標入力は変換せず、そのままboard[Y, X]用の値として使用します。
+    // 白の側から見て左下 (a1) が原点。a1 → (0, 0)、h8 → (7, 7)。
     private bool TryParseSquare(string text, out int x, out int y)
     {
         x = -1;
@@ -148,7 +97,6 @@ public class InputHandler
         return true;
     }
 
-    // ゲーム管理から渡された非合法手の理由の表示にも使用できます。
     public void ShowError(string message)
     {
         Console.WriteLine($"入力エラー: {message} 再入力してください。");

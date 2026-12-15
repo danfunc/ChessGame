@@ -3,6 +3,14 @@ public class InputResult
 {
     public InputType Type { get; }
     public MoveInput? Move { get; }
+    // 移動先の入力前に、他のクラスが移動元を参照できます。
+    public Square? From { get; }
+
+    public InputResult(Square from)
+    {
+        Type = InputType.Source;
+        From = from;
+    }
 
     // 移動要求の結果を作成します。
     public InputResult(MoveInput move)
@@ -10,6 +18,7 @@ public class InputResult
         ArgumentNullException.ThrowIfNull(move);
         Type = InputType.Move;
         Move = move;
+        From = new Square(move.FromX, move.FromY);
     }
 
     // コマンドの結果を作成します。実際のコマンド処理はゲーム管理が行います。

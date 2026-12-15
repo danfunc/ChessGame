@@ -1,72 +1,145 @@
-using Xunit;
+﻿using Xunit;
 
-/// <summary>
-/// 入力の座標が、盤面の座標 (白の側から見て左下 a1 が原点) に正しく変換されることを確かめる。
-/// </summary>
+[Collection("Console")]
 public class InputHandlerTests
 {
-    private static MoveInput ParseMove(string text)
+    [Theory]
+    [InlineData("a1", 0, 0)]
+    [InlineData("h8", 7, 7)]
+    [InlineData("e2", 4, 1)]
+    [InlineData(" E7 ", 4, 6)]
+    public void Coordinate_ExposesSourceWithA1AsOrigin(string text, int x, int y)
     {
         var handler = new InputHandler();
-        bool ok = handler.TryParseInput(text, out InputResult? result, out string error);
-        Assert.True(ok, error);
-        Assert.NotNull(result);
-        Assert.Equal(InputType.Move, result!.Type);
-        return result.Move!;
+        Assert.True(handler.TryParseInput(text, out var result, out var error), error);
+        Assert.Equal(InputType.Source, result!.Type);
+        Assert.Equal(new Square(x, y), result.From);
+        Assert.Null(result.Move);
     }
 
     [Theory]
-    [InlineData("a1h8", 0, 0, 7, 7)]
-    [InlineData("h8a1", 7, 7, 0, 0)]
-    [InlineData("e2e4", 4, 1, 4, 3)]
-    [InlineData("E7E5", 4, 6, 4, 4)]
-    public void Uci_ConvertsToBoardCoordinatesWithA1AsOrigin(string text, int fromX, int fromY, int toX, int toY)
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("a0")]
+    [InlineData("a9")]
+    [InlineData("i1")]
+    [InlineData("z8")]
+    [InlineData("11")]
+    [InlineData("e")]
+    [InlineData("e22")]
+    [InlineData("e 2")]
+    [InlineData("e2e4")]
+    [InlineData("4 1 4 3")]
+    [InlineData("e7e8q")]
+    public void InvalidCoordinate_ReturnsErrorWithoutResult(string text)
     {
-        MoveInput move = ParseMove(text);
+        Assert.False(new InputHandler().TryParseInput(text, out var result, out var error));
+        Assert.Null(result);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
 
-        Assert.Equal(fromX, move.FromX);
-        Assert.Equal(fromY, move.FromY);
-        Assert.Equal(toX, move.ToX);
-        Assert.Equal(toY, move.ToY);
+    [Theory]
+    [InlineData("q", InputType.Quit)]
+    [InlineData(" QUIT ", InputType.Quit)]
+    [InlineData("help", InputType.Help)]
+    [InlineData("undo", InputType.Undo)]
+    [InlineData("", InputType.Quit)] // EOF
+    public void CommandsAndEof_WorkAtBothStages(string text, InputType expected)
+    {
+        WithConsole(text.Length == 0 ? "" : text + "\n", () =>
+        {
+            InputResult result = new InputHandler().ReadInput(PlayerColor.White);
+            Assert.Equal(expected, result.Type);
+            Assert.Null(result.From);
+            Assert.Null(result.Move);
+        });
+        WithConsole(text.Length == 0 ? "" : text + "\n", () =>
+        {
+            InputResult result = new InputHandler().ReadDestination(PlayerColor.White, new Square(4, 1));
+            Assert.Equal(expected, result.Type);
+            Assert.Null(result.Move);
+        });
     }
 
     [Fact]
-    public void NumericInput_IsUsedAsBoardCoordinatesWithoutConversion()
+    public void SourceRead_RetriesInvalidInputAndLeavesDestinationUnread()
     {
-        MoveInput move = ParseMove("4 1 4 3");
-
-        Assert.Equal(4, move.FromX);
-        Assert.Equal(1, move.FromY);
-        Assert.Equal(4, move.ToX);
-        Assert.Equal(3, move.ToY);
+        string output = WithConsole("e2e4\ni2\ne2\ne4\n", () =>
+        {
+            InputResult result = new InputHandler().ReadInput(PlayerColor.White);
+            Assert.Equal(new Square(4, 1), result.From);
+            Assert.Equal("e4", Console.ReadLine());
+        });
+        Assert.Contains("入力エラー", output);
+        Assert.DoesNotContain("の移動先", output);
     }
 
     [Fact]
-    public void Uci_E2E4_IsLegalWhitePawnTwoStepOnInitialBoard()
+    public void DestinationRead_RetriesInvalidAndSameSquareWithoutLosingSource()
+    {
+        string output = WithConsole("i9\ne2\nE4\n", () =>
+        {
+            InputResult result = new InputHandler().ReadDestination(PlayerColor.White, new Square(4, 1));
+            Assert.Equal(InputType.Move, result.Type);
+            Assert.Equal(new Square(4, 1), result.From);
+            Assert.Equal(4, result.Move!.FromX);
+            Assert.Equal(1, result.Move.FromY);
+            Assert.Equal(4, result.Move.ToX);
+            Assert.Equal(3, result.Move.ToY);
+        });
+        Assert.Contains("移動元と移動先は異なる座標", output);
+    }
+
+    [Theory]
+    [InlineData("e2", "e4", PlayerColor.White, true)]
+    [InlineData("e7", "e5", PlayerColor.Black, true)]
+    [InlineData("e2", "e5", PlayerColor.White, false)]
+    public void TwoStages_UseExistingMoveValidation(string source, string destination, PlayerColor player, bool legal)
     {
         Board board = new Board((kind, color) => new TestPiece(kind, color));
         board.Initialize();
-
-        MoveInput move = ParseMove("e2e4");
-        MoveCheck check = board.CanMove(
-            new Square(move.FromX, move.FromY), new Square(move.ToX, move.ToY), PlayerColor.White);
-
-        Assert.True(check.IsLegal);
-        Assert.Equal(PlayerColor.White, board.PieceAt(new Square(move.FromX, move.FromY))!.Color);
-        Assert.Equal(PieceKind.Pawn, board.KindAt(new Square(move.FromX, move.FromY)));
+        WithConsole(source + "\n" + destination + "\n", () =>
+        {
+            var handler = new InputHandler();
+            Square from = handler.ReadInput(player).From!.Value;
+            Piece piece = board.PieceAt(from)!;
+            // 選択可否の判定は呼び出し側の担当。既存の盤面参照APIで確認する。
+            Assert.NotNull(piece);
+            Assert.Equal(player, piece.Color);
+            MoveInput move = handler.ReadDestination(player, from).Move!;
+            Square to = new Square(move.ToX, move.ToY);
+            Assert.Equal(legal, board.CanMove(from, to, player).IsLegal);
+            if (legal)
+            {
+                board.CommitMove(from, to);
+                Assert.Null(board.PieceAt(from));
+                Assert.Same(piece, board.PieceAt(to));
+            }
+            else
+            {
+                Assert.Same(piece, board.PieceAt(from));
+                Assert.Null(board.PieceAt(to));
+            }
+        });
     }
 
-    [Fact]
-    public void Uci_E7E5_IsLegalBlackPawnTwoStepOnInitialBoard()
+    private static string WithConsole(string input, Action action)
     {
-        Board board = new Board((kind, color) => new TestPiece(kind, color));
-        board.Initialize();
-
-        MoveInput move = ParseMove("e7e5");
-        MoveCheck check = board.CanMove(
-            new Square(move.FromX, move.FromY), new Square(move.ToX, move.ToY), PlayerColor.Black);
-
-        Assert.True(check.IsLegal);
-        Assert.Equal(PlayerColor.Black, board.PieceAt(new Square(move.FromX, move.FromY))!.Color);
+        TextReader originalIn = Console.In;
+        TextWriter originalOut = Console.Out;
+        using var reader = new StringReader(input);
+        using var writer = new StringWriter();
+        try
+        {
+            Console.SetIn(reader);
+            Console.SetOut(writer);
+            action();
+            return writer.ToString();
+        }
+        finally
+        {
+            Console.SetIn(originalIn);
+            Console.SetOut(originalOut);
+        }
     }
 }

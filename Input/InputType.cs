@@ -4,5 +4,6 @@ public enum InputType
     Move,
     Help,
     Undo,
-    Quit
+    Quit,
+    Source
 }
