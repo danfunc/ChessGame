@@ -16,7 +16,7 @@
   <ItemGroup>
     <Compile Include="../../Board/**/*.cs" Exclude="../../Board/Main_Board.cs" />
     <Compile Include="../../Piece/Piece.cs" />
-    <Compile Include="../../GameManagement/PlayerColor.cs" />
+    <Compile Include="../../PlayerColor.cs" />
   </ItemGroup>
 
 </Project>
