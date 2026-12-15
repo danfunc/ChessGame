@@ -12,15 +12,15 @@ public class Pawn : Piece
     {
         bool[,] area = new bool[8, 8];
 
-        int forward = Color == PlayerColor.White? -1 : 1;
+        int forward = Color == PlayerColor.White? 1 : -1;
         int y1 = Y + forward;
 
         if(y1 >= 0 && y1 < 8)
         {
             area[y1, X] = true;
         } 
-        bool initialPosition = (Color == PlayerColor.White && Y == 6)
-         || (Color == PlayerColor.Black && Y == 1);
+        bool initialPosition = (Color == PlayerColor.White && Y == 1)
+         || (Color == PlayerColor.Black && Y == 6);
         
         if(initialPosition)
         {

@@ -2,20 +2,22 @@ using System;
 
 public static class Display
 {
+    // 盤面の座標は白の側から見て左下 (a1) が原点。白を画面の下にするため、段の大きい y=7 から描く。
+    // 盤面を上下反転して見せたい (黒の視点など) 場合も、ここだけを変える。
     public static void DisplayBoard(Board board)
     {
         Console.Write("  ");
 
         for (int x = 0; x < 8; x++)
         {
-            Console.Write(x + " ");
+            Console.Write((char)('a' + x) + " ");
         }
 
         Console.WriteLine();
 
-        for (int y = 0; y < 8; y++)
+        for (int y = 7; y >= 0; y--)
         {
-            Console.Write(y + " ");
+            Console.Write((y + 1) + " ");
 
             for (int x = 0; x < 8; x++)
             {

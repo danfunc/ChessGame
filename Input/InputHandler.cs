@@ -7,8 +7,8 @@ public class InputHandler
     {
         while (true)
         {
-            Console.WriteLine($"{currentPlayer}の入力: e2e4 または 4 6 4 4");
-            Console.WriteLine("昇格: e7e8q または 4 1 4 0 q（q/r/b/n） / help / undo / quit");
+            Console.WriteLine($"{currentPlayer}の入力: e2e4 または 4 1 4 3");
+            Console.WriteLine("昇格: e7e8q または 4 6 4 7 q（q/r/b/n） / help / undo / quit");
             Console.Write("> ");
 
             string? text = Console.ReadLine();
@@ -131,7 +131,7 @@ public class InputHandler
         return true;
     }
 
-    // 暫定仕様: 左上をa8、左下をa1とします。向きの変更はこの変換処理に集約します。
+    // 盤面の座標は白の側から見て左下 (a1) が原点です。a1 → (X=0, Y=0)、h8 → (X=7, Y=7)。
     // 数値座標入力は変換せず、そのままboard[Y, X]用の値として使用します。
     private bool TryParseSquare(string text, out int x, out int y)
     {
@@ -144,7 +144,7 @@ public class InputHandler
         }
 
         x = text[0] - 'a';
-        y = '8' - text[1];
+        y = text[1] - '1';
         return true;
     }
 
