@@ -9,7 +9,8 @@ Turn turn = new Turn();
 while (true)
 {
     Console.Clear();
-    Display.DisplayBoard(board);
+    // 手番の側の駒が画面の下に来るように表示する。
+    Display.DisplayBoard(board, turn.CurrentPlayer);
     Console.WriteLine();
     Console.WriteLine($"{turn.CurrentPlayer}のターンです");
     Console.WriteLine("qを押すと投了をして、ゲーム終了");
@@ -70,7 +71,7 @@ while (true)
     if(Winner != null)
     {
         Console.Clear();
-        Display.DisplayBoard(board);
+        Display.DisplayBoard(board, Winner.Value);
         Console.WriteLine($"{Winner}の勝利です");
         Console.WriteLine("Enterキーで終了");
         Console.ReadLine();

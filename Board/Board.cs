@@ -2,7 +2,9 @@
 
 /// <summary>
 /// チェスの盤面状態を管理するクラス。
-/// 配列は [y, x] 添字で管理し、白は y=7,6、黒は y=0,1 に配置する。
+/// 座標は白の側から見て左下 (a1) を原点とする。x は列 a..h (0..7)、y は段 1..8 (0..7)。
+/// 配列は [y, x] 添字で管理し、白は y=0,1、黒は y=7,6 に配置する。
+/// 画面上でどちらを上にするかは表示側 (Display) が決め、盤面は視点に依存しない。
 /// <see cref="Piece.GetMoveArea"/> の戻り値は [y, x] 添字の 8x8 配列と仮定する。
 /// </summary>
 public class Board : IBoard
@@ -48,10 +50,10 @@ public class Board : IBoard
             }
         }
 
-        PlaceBackRank(y: 7, PlayerColor.White);
-        PlacePawnRank(y: 6, PlayerColor.White);
-        PlacePawnRank(y: 1, PlayerColor.Black);
-        PlaceBackRank(y: 0, PlayerColor.Black);
+        PlaceBackRank(y: 0, PlayerColor.White);
+        PlacePawnRank(y: 1, PlayerColor.White);
+        PlacePawnRank(y: 6, PlayerColor.Black);
+        PlaceBackRank(y: 7, PlayerColor.Black);
 
         var copy = new Piece?[8, 8];
         Array.Copy(_pieces, copy, _pieces.Length);
@@ -189,7 +191,7 @@ public class Board : IBoard
 
     private bool IsLegalPawnMove(Piece pawn, Square from, Square to, int dx, int dy, Piece? target)
     {
-        int forward = pawn.Color == PlayerColor.White ? -1 : 1;
+        int forward = pawn.Color == PlayerColor.White ? 1 : -1;
 
         if (dx == 0)
         {
@@ -210,8 +212,8 @@ public class Board : IBoard
             }
 
             bool initialPosition =
-            (pawn.Color == PlayerColor.White && from.Y == 6)
-             || (pawn.Color == PlayerColor.Black && from.Y == 1);
+            (pawn.Color == PlayerColor.White && from.Y == 1)
+             || (pawn.Color == PlayerColor.Black && from.Y == 6);
 
             if (dy == 2 * forward)
             {

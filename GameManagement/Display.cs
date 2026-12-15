@@ -2,23 +2,31 @@ using System;
 
 public static class Display
 {
-    public static void DisplayBoard(Board board)
+    // 盤面の座標は白の側から見て左下 (a1) が原点。
+    // viewpoint の側の駒が画面の下に来るように描く。盤面を 180 度回すので、
+    // 白の視点では左下が a1・右上が h8、黒の視点では左下が h8・右上が a1 になる。
+    public static void DisplayBoard(Board board, PlayerColor viewpoint = PlayerColor.White)
     {
+        bool fromWhite = viewpoint == PlayerColor.White;
+
         Console.Write("  ");
 
-        for (int x = 0; x < 8; x++)
+        for (int col = 0; col < 8; col++)
         {
-            Console.Write(x + " ");
+            int x = fromWhite ? col : 7 - col;
+            Console.Write((char)('a' + x) + " ");
         }
 
         Console.WriteLine();
 
-        for (int y = 0; y < 8; y++)
+        for (int row = 0; row < 8; row++)
         {
-            Console.Write(y + " ");
+            int y = fromWhite ? 7 - row : row;
+            Console.Write((y + 1) + " ");
 
-            for (int x = 0; x < 8; x++)
+            for (int col = 0; col < 8; col++)
             {
+                int x = fromWhite ? col : 7 - col;
                 Piece? piece = board.PieceAt(new Square(x, y));
                 PieceKind? kind = board.KindAt(new Square(x, y));
 

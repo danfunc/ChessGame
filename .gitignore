@@ -1,0 +1,14 @@
+# .NET のビルド生成物 (どの階層の bin/ obj/ も対象。dotnet build で毎回作り直される)
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+
+# IDE の作業用フォルダ
+.vs/
+.idea/
+
+# OS が作るファイル
+.DS_Store
+Thumbs.db
