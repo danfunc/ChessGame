@@ -19,6 +19,8 @@
     <Compile Include="../../PlayerColor.cs" />
     <Compile Include="../../Input/**/*.cs" />
     <Compile Include="../../GameManagement/Display.cs" />
+    <Compile Include="../../GameManagement/Judge.cs" />
+    <Compile Include="../../GameManagement/GameStatus.cs" />
   </ItemGroup>
 
 </Project>
