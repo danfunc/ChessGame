@@ -1,0 +1,12 @@
+.git
+.vs
+.idea
+**/bin/
+**/obj/
+**/TestResults/
+Tests/
+docs/
+Other/
+letus/
+*.pdf
+*.typ

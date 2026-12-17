@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../PlayerColor.cs" Link="Domain/PlayerColor.cs" />
+    <Compile Include="../Board/**/*.cs" LinkBase="Domain/Board" />
+    <Compile Include="../Piece/Piece.cs" Link="Domain/Piece/Piece.cs" />
+    <Compile Include="../GameManagement/Turn.cs" Link="Domain/GameManagement/Turn.cs" />
+    <Compile Include="../GameManagement/Judge.cs" Link="Domain/GameManagement/Judge.cs" />
+    <Compile Include="../GameManagement/karinokoma.cs" Link="Domain/GameManagement/karinokoma.cs" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChessGame Web</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>ChessGame</h1>
+      <p class="subtitle">駒をクリックしてから移動先をクリックして指してください</p>
+    </header>
+
+    <section class="status-panel" aria-live="polite">
+      <div class="turn-box">
+        <span class="label">現在の手番:</span>
+        <span id="turn-indicator" class="turn-value">-</span>
+      </div>
+      <div class="actions">
+        <button id="resign-btn" type="button" class="btn btn-danger">投了</button>
+        <button id="new-game-btn" type="button" class="btn btn-primary">新規ゲーム</button>
+      </div>
+    </section>
+
+    <div id="winner-banner" class="banner banner-winner" hidden></div>
+    <div id="error-banner" class="banner banner-error" role="alert" hidden></div>
+
+    <section class="board-section" aria-label="チェス盤">
+      <div class="board-wrapper">
+        <div id="rank-labels" class="rank-labels" aria-hidden="true"></div>
+        <div id="chess-board" class="chess-board" role="grid" aria-label="8x8 チェス盤"></div>
+        <div class="corner-spacer" aria-hidden="true"></div>
+        <div id="file-labels" class="file-labels" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Game ID: <code id="game-id">-</code></span>
+      <span id="selection-info">選択中: なし</span>
+    </footer>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
