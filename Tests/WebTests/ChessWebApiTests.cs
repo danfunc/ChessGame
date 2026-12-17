@@ -242,3 +242,57 @@ public sealed class ChessWebApiTests : IClassFixture<ChessWebApiServerFixture>
         return dto;
     }
 }
+
+public sealed class GameManagerEvictionTests
+{
+    [Fact]
+    public void CreateGame_EvictsLeastRecentlyUsedGame_WhenMaxGamesExceeded()
+    {
+        var manager = new GameManager(maxGames: 2);
+
+        GameStateDto game1 = manager.CreateGame();
+        GameStateDto game2 = manager.CreateGame();
+        Assert.Equal(2, manager.ActiveGameCount);
+
+        // Touch game1 via GetGame so game2 becomes the least recently used.
+        Assert.NotNull(manager.GetGame(game1.GameId));
+
+        GameStateDto game3 = manager.CreateGame();
+        Assert.Equal(2, manager.ActiveGameCount);
+        Assert.Null(manager.GetGame(game2.GameId));
+        Assert.NotNull(manager.GetGame(game1.GameId));
+        Assert.NotNull(manager.GetGame(game3.GameId));
+
+        // Touch game1 via MakeMove so game3 becomes the least recently used.
+        OperationResult moveResult = manager.MakeMove(game1.GameId, new MoveRequest(4, 1, 4, 3));
+        Assert.True(moveResult.Succeeded);
+
+        GameStateDto game4 = manager.CreateGame();
+        Assert.Equal(2, manager.ActiveGameCount);
+        Assert.Null(manager.GetGame(game3.GameId));
+        Assert.NotNull(manager.GetGame(game1.GameId));
+        Assert.NotNull(manager.GetGame(game4.GameId));
+    }
+
+    [Fact]
+    public void CreateGame_DefaultCapacity_EvictsOldestBeyond1000()
+    {
+        var manager = new GameManager();
+        Assert.Equal(1000, manager.MaxGames);
+
+        GameStateDto first = manager.CreateGame();
+        GameStateDto second = manager.CreateGame();
+        for (int i = 2; i < 1000; i++)
+        {
+            manager.CreateGame();
+        }
+
+        Assert.Equal(1000, manager.ActiveGameCount);
+
+        GameStateDto overflow = manager.CreateGame();
+        Assert.Equal(1000, manager.ActiveGameCount);
+        Assert.Null(manager.GetGame(first.GameId));
+        Assert.NotNull(manager.GetGame(second.GameId));
+        Assert.NotNull(manager.GetGame(overflow.GameId));
+    }
+}

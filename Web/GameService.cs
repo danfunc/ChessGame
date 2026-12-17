@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 
 namespace ChessGame.Web;
 
@@ -41,7 +41,35 @@ public sealed class GameSession
 
 public sealed class GameManager
 {
-    private readonly ConcurrentDictionary<string, GameSession> _games = new();
+    public const int DefaultMaxGames = 1000;
+
+    private readonly int _maxGames;
+    private readonly object _storeLock = new();
+    private readonly Dictionary<string, LinkedListNode<GameSession>> _games = new();
+    private readonly LinkedList<GameSession> _lruOrder = new();
+
+    public GameManager() : this(DefaultMaxGames)
+    {
+    }
+
+    public GameManager(int maxGames)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxGames, 1);
+        _maxGames = maxGames;
+    }
+
+    public int MaxGames => _maxGames;
+
+    public int ActiveGameCount
+    {
+        get
+        {
+            lock (_storeLock)
+            {
+                return _games.Count;
+            }
+        }
+    }
 
     public GameStateDto CreateGame()
     {
@@ -50,14 +78,25 @@ public sealed class GameManager
         var turn = new Turn();
         var id = Guid.NewGuid().ToString("N");
         var session = new GameSession(id, board, turn);
-        _games[id] = session;
+
+        lock (_storeLock)
+        {
+            var node = _lruOrder.AddLast(session);
+            _games[id] = node;
+
+            while (_games.Count > _maxGames && _lruOrder.First is LinkedListNode<GameSession> oldest)
+            {
+                _lruOrder.RemoveFirst();
+                _games.Remove(oldest.Value.Id);
+            }
+        }
 
         return ToDto(session);
     }
 
     public GameStateDto? GetGame(string gameId)
     {
-        if (!_games.TryGetValue(gameId, out var session))
+        if (!TryGetSession(gameId, out GameSession? session))
         {
             return null;
         }
@@ -70,7 +109,7 @@ public sealed class GameManager
 
     public OperationResult MakeMove(string gameId, MoveRequest request)
     {
-        if (!_games.TryGetValue(gameId, out var session))
+        if (!TryGetSession(gameId, out GameSession? session))
         {
             return new OperationResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
         }
@@ -126,7 +165,7 @@ public sealed class GameManager
 
     public OperationResult Resign(string gameId)
     {
-        if (!_games.TryGetValue(gameId, out var session))
+        if (!TryGetSession(gameId, out GameSession? session))
         {
             return new OperationResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
         }
@@ -143,6 +182,23 @@ public sealed class GameManager
             session.Winner = Judge.Resign(loser);
 
             return new OperationResult(true, StatusCodes.Status200OK, ToDto(session), null);
+        }
+    }
+
+    private bool TryGetSession(string gameId, [NotNullWhen(true)] out GameSession? session)
+    {
+        lock (_storeLock)
+        {
+            if (!_games.TryGetValue(gameId, out LinkedListNode<GameSession>? node))
+            {
+                session = null;
+                return false;
+            }
+
+            _lruOrder.Remove(node);
+            _lruOrder.AddLast(node);
+            session = node.Value;
+            return true;
         }
     }
 
