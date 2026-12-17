@@ -18,6 +18,7 @@ WORKDIR /app
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 
+RUN mkdir -p /data && chown 1654:1654 /data
 COPY --from=build --chown=1654:1654 /app/publish ./
 
 USER 1654

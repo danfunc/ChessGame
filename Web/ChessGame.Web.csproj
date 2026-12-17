@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ContainerRepository>chessgame-web</ContainerRepository>
-    <ContainerImageTag>0.1.0</ContainerImageTag>
+    <ContainerImageTag>0.2.0</ContainerImageTag>
     <ContainerUser>1654</ContainerUser>
   </PropertyGroup>
 
@@ -21,6 +21,10 @@
     <Compile Include="../GameManagement/Turn.cs" Link="Domain/GameManagement/Turn.cs" />
     <Compile Include="../GameManagement/Judge.cs" Link="Domain/GameManagement/Judge.cs" />
     <Compile Include="../GameManagement/karinokoma.cs" Link="Domain/GameManagement/karinokoma.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
   </ItemGroup>
 
 </Project>

@@ -7,6 +7,8 @@ metadata:
     app.kubernetes.io/name: chessgame-web
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: chessgame-web
@@ -22,11 +24,12 @@ spec:
         runAsNonRoot: true
         runAsUser: 1654
         runAsGroup: 1654
+        fsGroup: 1654
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: chessgame-web
-          image: chessgame-web:0.1.0
+          image: chessgame-web:0.2.0
           imagePullPolicy: Never
           ports:
             - name: http
@@ -35,6 +38,13 @@ spec:
           env:
             - name: ASPNETCORE_HTTP_PORTS
               value: "8080"
+            - name: CHESS_DB_PATH
+              value: "/data/chess.db"
+            - name: CHESS_SEED_GAMES
+              value: "100"
+          volumeMounts:
+            - name: chess-data
+              mountPath: /data
           resources:
             requests:
               cpu: "100m"
@@ -63,3 +73,7 @@ spec:
             capabilities:
               drop:
                 - ALL
+      volumes:
+        - name: chess-data
+          persistentVolumeClaim:
+            claimName: chessgame-db

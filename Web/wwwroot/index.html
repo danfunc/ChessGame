@@ -14,13 +14,38 @@
     </header>
 
     <section class="status-panel" aria-live="polite">
-      <div class="turn-box">
-        <span class="label">現在の手番:</span>
-        <span id="turn-indicator" class="turn-value">-</span>
+      <div class="status-info">
+        <div class="turn-box">
+          <span class="label">現在の手番:</span>
+          <span id="turn-indicator" class="turn-value">-</span>
+        </div>
+        <div class="seat-box">
+          <span class="label">あなたの席:</span>
+          <span id="seat-indicator" class="seat-value">-</span>
+          <span id="opponent-badge" class="opponent-badge">-</span>
+        </div>
       </div>
       <div class="actions">
-        <button id="resign-btn" type="button" class="btn btn-danger">投了</button>
+        <label class="opponent-select-label" for="opponent-select">相手:</label>
+        <select id="opponent-select" class="select-input" aria-label="対戦相手の種類">
+          <option value="human">対人 (招待リンク)</option>
+          <option value="random">AI (ランダム)</option>
+          <option value="db">AI (DB統計)</option>
+        </select>
         <button id="new-game-btn" type="button" class="btn btn-primary">新規ゲーム</button>
+        <button id="resign-btn" type="button" class="btn btn-danger">投了</button>
+      </div>
+    </section>
+
+    <section id="waiting-panel" class="banner banner-waiting" hidden>
+      <div class="waiting-title">相手の参加を待っています...</div>
+      <div id="invite-box" class="invite-box" hidden>
+        <label for="invite-link-input" class="invite-label">招待リンク:</label>
+        <div class="invite-row">
+          <input id="invite-link-input" type="text" class="invite-input" readonly>
+          <button id="copy-invite-btn" type="button" class="btn btn-secondary">コピー</button>
+        </div>
+        <div id="copy-feedback" class="copy-feedback" aria-live="polite"></div>
       </div>
     </section>
 

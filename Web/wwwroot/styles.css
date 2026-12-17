@@ -10,6 +10,8 @@
   --last-move-dark: #aaa23a;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
+  --secondary: #4b5563;
+  --secondary-hover: #374151;
   --danger: #dc2626;
   --danger-hover: #b91c1c;
 }
@@ -32,7 +34,7 @@ body {
 
 .container {
   width: 100%;
-  max-width: 560px;
+  max-width: 580px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -55,40 +57,74 @@ body {
   border-radius: 10px;
   padding: 12px 16px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 10px;
 }
 
-.turn-box {
+.status-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.turn-box,
+.seat-box {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 1rem;
+  font-size: 0.95rem;
 }
 
-.turn-value {
+.turn-value,
+.seat-value {
   font-weight: 700;
   padding: 4px 10px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
 }
 
-.turn-value.white {
+.turn-value.white,
+.seat-value.white {
   background: #f3f4f6;
   color: #111827;
 }
 
-.turn-value.black {
+.turn-value.black,
+.seat-value.black {
   background: #111827;
   color: #f9fafb;
   border: 1px solid #4b5563;
 }
 
+.opponent-badge {
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.opponent-select-label {
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.select-input {
+  background: #1f242c;
+  color: var(--text);
+  border: 1px solid #4b5563;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 0.88rem;
 }
 
 .btn {
@@ -115,6 +151,14 @@ body {
   background: var(--accent-hover);
 }
 
+.btn-secondary {
+  background: var(--secondary);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--secondary-hover);
+}
+
 .btn-danger {
   background: var(--danger);
 }
@@ -128,6 +172,58 @@ body {
   padding: 10px 14px;
   font-weight: 600;
   font-size: 0.95rem;
+}
+
+.banner-waiting {
+  background: #1e3a5f;
+  color: #eff6ff;
+  border: 1px solid #3b82f6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.banner-waiting[hidden] {
+  display: none;
+}
+
+.invite-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 400;
+}
+
+.invite-box[hidden] {
+  display: none;
+}
+
+.invite-label {
+  font-size: 0.85rem;
+  color: #bfdbfe;
+}
+
+.invite-row {
+  display: flex;
+  gap: 8px;
+}
+
+.invite-input {
+  flex: 1;
+  min-width: 0;
+  background: #111827;
+  color: var(--text);
+  border: 1px solid #4b5563;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.copy-feedback {
+  font-size: 0.82rem;
+  color: #bbf7d0;
+  min-height: 1.1em;
 }
 
 .banner-winner {
