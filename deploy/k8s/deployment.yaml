@@ -15,6 +15,9 @@ spec:
       labels:
         app.kubernetes.io/name: chessgame-web
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-1
+        homelab.io/node-type: vm
       securityContext:
         runAsNonRoot: true
         runAsUser: 1654
@@ -24,7 +27,7 @@ spec:
       containers:
         - name: chessgame-web
           image: chessgame-web:0.1.0
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           ports:
             - name: http
               containerPort: 8080
