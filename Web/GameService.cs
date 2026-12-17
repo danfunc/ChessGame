@@ -553,9 +553,17 @@ public sealed class GameManager
             LinkedListNode<GameSession>? next = current.Next;
             GameSession session = current.Value;
 
-            bool expired;
-            lock (session.SyncRoot)
+            bool lockTaken = false;
+            bool expired = false;
+            try
             {
+                Monitor.TryEnter(session.SyncRoot, ref lockTaken);
+                if (!lockTaken)
+                {
+                    current = next;
+                    continue;
+                }
+
                 TimeSpan ttl = session.Status switch
                 {
                     GameStatus.WaitingForOpponent => WaitingTtl,
@@ -564,6 +572,13 @@ public sealed class GameManager
                     _ => InProgressTtl
                 };
                 expired = now - session.LastStateChangedAt >= ttl;
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    Monitor.Exit(session.SyncRoot);
+                }
             }
 
             if (expired)

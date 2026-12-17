@@ -327,16 +327,19 @@
 
     const scheduledEpoch = stateEpoch;
     pollTimerId = setTimeout(async () => {
-      await pollGameState(scheduledEpoch);
-      if (scheduledEpoch === stateEpoch) {
+      const shouldContinue = await pollGameState(scheduledEpoch);
+      if (shouldContinue && scheduledEpoch === stateEpoch) {
         schedulePolling();
       }
     }, POLL_INTERVAL_MS);
   }
 
   async function pollGameState(expectedEpoch) {
-    if (!gameState || gameState.isGameOver || busy || expectedEpoch !== stateEpoch) {
-      return;
+    if (expectedEpoch !== stateEpoch || !gameState || gameState.isGameOver) {
+      return false;
+    }
+    if (busy) {
+      return true;
     }
 
     const gameId = gameState.gameId;
@@ -348,24 +351,30 @@
 
     try {
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, { headers });
-      if (expectedEpoch !== stateEpoch || startedMutation !== mutationVersion || busy) {
-        return;
+      if (expectedEpoch !== stateEpoch) {
+        return false;
+      }
+      if (startedMutation !== mutationVersion || busy) {
+        return true;
       }
 
       if (res.status === 404) {
         stopPolling();
         clearSeatStorage(gameId);
         showError("対局が期限切れまたは破棄されました。");
-        return;
+        return false;
       }
 
       if (!res.ok) {
-        return;
+        return true;
       }
 
       const nextState = await res.json();
-      if (expectedEpoch !== stateEpoch || startedMutation !== mutationVersion || busy) {
-        return;
+      if (expectedEpoch !== stateEpoch) {
+        return false;
+      }
+      if (startedMutation !== mutationVersion || busy) {
+        return true;
       }
 
       if (nextState.blackJoined) {
@@ -376,7 +385,7 @@
       }
 
       if (stateSignature(nextState) === stateSignature(gameState)) {
-        return;
+        return !gameState.isGameOver;
       }
 
       gameState = nextState;
@@ -398,9 +407,12 @@
       render();
       if (gameState.isGameOver) {
         stopPolling();
+        return false;
       }
+      return true;
     } catch {
       // Transient polling errors are ignored silently until next tick
+      return expectedEpoch === stateEpoch && Boolean(gameState) && !gameState.isGameOver;
     }
   }
 
@@ -511,25 +523,30 @@
     const existingStored = loadSeatFromStorage(gameId);
 
     try {
+      updateUrlGameParam(gameId);
+
+      if (existingStored?.seatToken) {
+        const restored = await fetchGameById(gameId, existingStored.seatToken);
+        if (!restored) {
+          return;
+        }
+        if (gameState?.yourColor) {
+          return;
+        }
+        clearSeatStorage(gameId);
+      }
+
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}/join`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ inviteCode: code })
       });
       const data = await res.json();
-      updateUrlGameParam(gameId);
 
       if (res.ok) {
         gameState = data;
         seatToken = data.seatToken ?? null;
         saveSeatToStorage(data.gameId, seatToken, data.yourColor, null);
-        return;
-      }
-
-      if (existingStored?.seatToken) {
-        seatToken = existingStored.seatToken;
-        inviteCode = existingStored.inviteCode ?? null;
-        await fetchGameById(gameId, seatToken, true);
         return;
       }
 

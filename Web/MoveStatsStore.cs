@@ -62,8 +62,7 @@ public sealed class MoveStatsStore
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = _dbPath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared
+            Mode = SqliteOpenMode.ReadWriteCreate
         }.ToString();
         _logger = logger ?? NullLogger<MoveStatsStore>.Instance;
     }

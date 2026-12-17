@@ -967,4 +967,75 @@ public sealed class DbSeederTests
             }
         }
     }
+
+    [Fact]
+    public async Task SeedIfEmpty_ConcurrentRecordGameAndGetMoveStats_RecordsAllGames()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"chess-seed-concurrent-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string dbPath = Path.Combine(tempDir, "concurrent.db");
+
+        const int seedCount = 40;
+        const int concurrentWriteCount = 20;
+
+        try
+        {
+            var statsStore = new MoveStatsStore(dbPath);
+            Assert.True(statsStore.EnsureInitialized());
+
+            var board = new Board(ChessRulesHelper.CreatePiece);
+            board.Initialize();
+            string startKey = ChessRulesHelper.BuildPositionKey(board, PlayerColor.White);
+            const string concurrentKey = "concurrent-marker-position:W";
+
+            var seeder = new DbSeederHostedService(
+                statsStore,
+                new SeededRandomSource(2026),
+                new SeedOptions(seedCount),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<DbSeederHostedService>.Instance);
+
+            Task<int> seedTask = Task.Run(() => seeder.SeedIfEmpty(seedCount, maxPlies: 60));
+
+            // Wait until seeding has passed IsEmpty() and committed at least one game before starting concurrent writers/readers.
+            while (statsStore.IsEmpty() && !seedTask.IsCompleted)
+            {
+                await Task.Delay(5);
+            }
+
+            Task[] concurrentOps = Enumerable.Range(0, concurrentWriteCount).Select(i => Task.Run(() =>
+            {
+                var readerStore = new MoveStatsStore(dbPath);
+                var writerStore = new MoveStatsStore(dbPath);
+
+                _ = readerStore.GetMoveStats(startKey);
+                writerStore.RecordGame(
+                    new[]
+                    {
+                        new RecordedGameMove(startKey, "e2e4", PlayerColor.White),
+                        new RecordedGameMove(concurrentKey, "e2e4", PlayerColor.White)
+                    },
+                    i % 2 == 0 ? PlayerColor.White : PlayerColor.Black);
+                _ = readerStore.GetMoveStats(concurrentKey);
+            })).ToArray();
+
+            int seeded = await seedTask;
+            await Task.WhenAll(concurrentOps);
+
+            Assert.Equal(seedCount, seeded);
+
+            Dictionary<string, MoveStatEntry> startStats = statsStore.GetMoveStats(startKey);
+            Assert.Equal(seedCount + concurrentWriteCount, startStats.Values.Sum(s => s.Count));
+
+            MoveStatEntry? concurrentStat = statsStore.GetMoveStat(concurrentKey, "e2e4");
+            Assert.NotNull(concurrentStat);
+            Assert.Equal(concurrentWriteCount, concurrentStat.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }
