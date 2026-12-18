@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: chessgame-web
-          image: chessgame-web:0.2.0
+          image: chessgame-web:0.3.0
           imagePullPolicy: Never
           ports:
             - name: http

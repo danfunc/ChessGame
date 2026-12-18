@@ -10,7 +10,7 @@ CP_HOST="${CP_HOST:-root@pve01.private.danfuncl.com}"
 CP_CTID="${CP_CTID:-114}"
 WORKER_IP="${WORKER_IP:-192.168.50.153}"
 NODE_PORT="${NODE_PORT:-30808}"
-IMAGE_NAME="chessgame-web:0.2.0"
+IMAGE_NAME="chessgame-web:0.3.0"
 KUBECTL_PREFIX="pct exec ${CP_CTID} -- env PATH=/run/wrappers/bin:/run/current-system/sw/bin k3s kubectl"
 
 TMP_DIR="$(mktemp -d /tmp/chessgame-web.XXXXXX)"

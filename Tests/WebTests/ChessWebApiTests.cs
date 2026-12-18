@@ -434,6 +434,47 @@ public sealed class ChessWebApiTests : IClassFixture<ChessWebApiServerFixture>
         Assert.Equal(HttpStatusCode.NotFound, resignRes.StatusCode);
     }
 
+    [Fact]
+    public async Task GetLegalMoves_ReturnsSideToMoveMoves_EmptyAfterGameOver_AndNotFoundForMissingGame()
+    {
+        HttpResponseMessage missingRes = await _client.GetAsync("/api/games/nonexistent-game-id/legal-moves");
+        Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
+
+        (CreateGameResponse white, JoinGameResponse black) = await CreateAndJoinHumanGameAsync();
+
+        // White's initial legal moves: 16 pawn moves + 4 knight moves = 20, no token required.
+        HttpResponseMessage whiteMovesRes = await _client.GetAsync($"/api/games/{white.GameId}/legal-moves");
+        Assert.Equal(HttpStatusCode.OK, whiteMovesRes.StatusCode);
+        List<MoveRecord>? whiteMoves = await whiteMovesRes.Content.ReadFromJsonAsync<List<MoveRecord>>();
+        Assert.NotNull(whiteMoves);
+        Assert.Equal(20, whiteMoves.Count);
+        Assert.Contains(new MoveRecord(4, 1, 4, 3), whiteMoves); // e2 -> e4
+        Assert.Contains(new MoveRecord(6, 0, 5, 2), whiteMoves); // g1 -> f3
+        Assert.DoesNotContain(new MoveRecord(4, 6, 4, 4), whiteMoves); // Black's e7 -> e5 is not White's move
+
+        // Play White e2 -> e4; now it's Black's turn.
+        HttpResponseMessage moveRes = await PostMoveAsync(white.GameId, white.SeatToken, new MoveRequest(4, 1, 4, 3));
+        Assert.Equal(HttpStatusCode.OK, moveRes.StatusCode);
+
+        HttpResponseMessage blackMovesRes = await _client.GetAsync($"/api/games/{white.GameId}/legal-moves");
+        Assert.Equal(HttpStatusCode.OK, blackMovesRes.StatusCode);
+        List<MoveRecord>? blackMoves = await blackMovesRes.Content.ReadFromJsonAsync<List<MoveRecord>>();
+        Assert.NotNull(blackMoves);
+        Assert.Equal(20, blackMoves.Count);
+        Assert.Contains(new MoveRecord(4, 6, 4, 4), blackMoves); // e7 -> e5
+        Assert.DoesNotContain(new MoveRecord(4, 1, 4, 3), blackMoves); // White's e2 -> e4 is not Black's move
+
+        // After resign (game over), legal-moves returns an empty list.
+        HttpResponseMessage resignRes = await PostResignAsync(white.GameId, black.SeatToken);
+        Assert.Equal(HttpStatusCode.OK, resignRes.StatusCode);
+
+        HttpResponseMessage afterGameOverRes = await _client.GetAsync($"/api/games/{white.GameId}/legal-moves");
+        Assert.Equal(HttpStatusCode.OK, afterGameOverRes.StatusCode);
+        List<MoveRecord>? afterGameOverMoves = await afterGameOverRes.Content.ReadFromJsonAsync<List<MoveRecord>>();
+        Assert.NotNull(afterGameOverMoves);
+        Assert.Empty(afterGameOverMoves);
+    }
+
     private async Task<CreateGameResponse> CreateHumanGameAsync()
     {
         HttpResponseMessage res = await _client.PostAsJsonAsync("/api/games", new CreateGameRequest("human"));

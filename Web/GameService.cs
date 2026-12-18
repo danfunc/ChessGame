@@ -332,6 +332,24 @@ public sealed class GameManager
         }
     }
 
+    public IReadOnlyList<MoveRecord>? GetLegalMoves(string gameId)
+    {
+        if (!TryGetSession(gameId, out GameSession? session))
+        {
+            return null;
+        }
+
+        lock (session.SyncRoot)
+        {
+            if (session.IsGameOver)
+            {
+                return Array.Empty<MoveRecord>();
+            }
+
+            return ChessRulesHelper.EnumerateLegalMoves(session.Board, session.Turn.CurrentPlayer);
+        }
+    }
+
     public OperationResult MakeMove(string gameId, string? seatToken, MoveRequest request)
     {
         if (!TryGetSession(gameId, out GameSession? session))

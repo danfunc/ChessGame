@@ -113,6 +113,14 @@ public static class ChessGameWebApp
                 : Results.Ok(game);
         });
 
+        app.MapGet("/api/games/{id}/legal-moves", (string id, GameManager manager) =>
+        {
+            IReadOnlyList<MoveRecord>? moves = manager.GetLegalMoves(id);
+            return moves is null
+                ? Results.NotFound(new ErrorResponse("指定されたゲームが見つかりません。"))
+                : Results.Ok(moves);
+        });
+
         app.MapPost("/api/games/{id}/move", (string id, HttpRequest httpRequest, MoveRequest? request, GameManager manager) =>
         {
             if (request is null)
