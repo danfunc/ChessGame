@@ -22,8 +22,14 @@
   const GAME_POLL_INTERVAL_MS = 2000;
   const LOBBY_POLL_INTERVAL_MS = 3000;
   const ELAPSED_TIMER_INTERVAL_MS = 1000;
+  const CLOCK_TICK_INTERVAL_MS = 200;
+  const LOW_TIME_THRESHOLD_MS = 30000;
+  const QUICK_MATCH_TIMEOUT_SEC = 180;
+  const ALLOWED_TIME_CONTROLS = ["5+0", "10+0", "15+10"];
+  const DEFAULT_TIME_CONTROL = "10+0";
   const LAST_GAME_KEY = "chessgame:lastGameId";
   const PLAYER_NAME_KEY = "chessgame:playerName";
+  const TIME_CONTROL_KEY = "chessgame:timeControl";
   const EMPTY_LOBBY_MESSAGE = "現在、対局待ちはありません。「すぐ対戦」を押すと対戦相手を待つことができます。";
 
   const headerSubtitleEl = document.getElementById("header-subtitle");
@@ -34,6 +40,7 @@
   const resumeGameTextEl = document.getElementById("resume-game-text");
   const resumeGameBtn = document.getElementById("resume-game-btn");
   const playerNameInputEl = document.getElementById("player-name-input");
+  const timeControlGroupEl = document.getElementById("time-control-group");
   const quickMatchBtn = document.getElementById("quick-match-btn");
   const inviteFriendBtn = document.getElementById("invite-friend-btn");
   const opponentSelectEl = document.getElementById("opponent-select");
@@ -44,9 +51,18 @@
   const boardEl = document.getElementById("chess-board");
   const rankLabelsEl = document.getElementById("rank-labels");
   const fileLabelsEl = document.getElementById("file-labels");
+  const topPlayerBarEl = document.getElementById("top-player-bar");
+  const topPlayerDotEl = document.getElementById("top-player-dot");
+  const topPlayerNameEl = document.getElementById("top-player-name");
+  const topPlayerClockEl = document.getElementById("top-player-clock");
+  const bottomPlayerBarEl = document.getElementById("bottom-player-bar");
+  const bottomPlayerDotEl = document.getElementById("bottom-player-dot");
+  const bottomPlayerNameEl = document.getElementById("bottom-player-name");
+  const bottomPlayerClockEl = document.getElementById("bottom-player-clock");
   const turnEl = document.getElementById("turn-indicator");
   const seatEl = document.getElementById("seat-indicator");
   const opponentBadgeEl = document.getElementById("opponent-badge");
+  const timeControlBadgeEl = document.getElementById("time-control-badge");
   const opponentNameEl = document.getElementById("opponent-name");
   const backToLobbyBtn = document.getElementById("back-to-lobby-btn");
   const resignBtn = document.getElementById("resign-btn");
@@ -58,6 +74,9 @@
   const copyInviteBtn = document.getElementById("copy-invite-btn");
   const copyFeedbackEl = document.getElementById("copy-feedback");
   const cancelWaitingBtn = document.getElementById("cancel-waiting-btn");
+  const retryQuickMatchBtn = document.getElementById("retry-quick-match-btn");
+  const timeoutPlayAiBtn = document.getElementById("timeout-play-ai-btn");
+  const firstMoveBannerEl = document.getElementById("first-move-banner");
   const winnerBannerEl = document.getElementById("winner-banner");
   const gameIdEl = document.getElementById("game-id");
   const selectionInfoEl = document.getElementById("selection-info");
@@ -73,9 +92,23 @@
   let gamePollTimerId = null;
   let lobbyPollTimerId = null;
   let elapsedTimerId = null;
+  let clockTimerId = null;
+  let zeroPollTimerId = null;
+  let zeroPollKey = null;
+  let quickMatchTimedOut = false;
+  let quickMatchTimeoutPollSent = false;
   let lastPerspectiveFlipped = null;
   let lobbyGames = [];
   let resumeGameInfo = null;
+  let selectedTimeControl = DEFAULT_TIME_CONTROL;
+  let serverOffsetMs = 0;
+  let clockSnapshot = {
+    baseWhiteMs: null,
+    baseBlackMs: null,
+    snapshotAtServerMs: null,
+    clockRunningFor: null,
+    firstMoveDeadlineMs: null
+  };
 
   function seatStorageKey(gameId) {
     return `chessgame:seat:${gameId}`;
@@ -100,6 +133,111 @@
     } catch {
       return "";
     }
+  }
+
+  function loadTimeControl() {
+    try {
+      const saved = localStorage.getItem(TIME_CONTROL_KEY);
+      if (saved && ALLOWED_TIME_CONTROLS.includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_TIME_CONTROL;
+  }
+
+  function saveTimeControl(tc) {
+    try {
+      if (ALLOWED_TIME_CONTROLS.includes(tc)) {
+        localStorage.setItem(TIME_CONTROL_KEY, tc);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function renderTimeControlSelector() {
+    if (!timeControlGroupEl) {
+      return;
+    }
+    const buttons = timeControlGroupEl.querySelectorAll("button.tc-option");
+    for (const btn of buttons) {
+      const isSelected = btn.dataset.tc === selectedTimeControl;
+      btn.classList.toggle("is-selected", isSelected);
+      btn.setAttribute("aria-checked", isSelected ? "true" : "false");
+      btn.disabled = busy;
+    }
+  }
+
+  function selectTimeControl(tc) {
+    if (!ALLOWED_TIME_CONTROLS.includes(tc)) {
+      return;
+    }
+    selectedTimeControl = tc;
+    saveTimeControl(tc);
+    renderTimeControlSelector();
+  }
+
+  function currentServerNowMs() {
+    return Date.now() + serverOffsetMs;
+  }
+
+  function resetClockSnapshot() {
+    clockSnapshot = {
+      baseWhiteMs: null,
+      baseBlackMs: null,
+      snapshotAtServerMs: null,
+      clockRunningFor: null,
+      firstMoveDeadlineMs: null
+    };
+    zeroPollKey = null;
+  }
+
+  function syncClockSnapshot(state) {
+    if (!state) {
+      resetClockSnapshot();
+      return;
+    }
+
+    const parsedServerNow = Date.parse(state.serverNow ?? "");
+    if (Number.isFinite(parsedServerNow)) {
+      serverOffsetMs = parsedServerNow - Date.now();
+    }
+
+    const snapshotServerMs = Number.isFinite(parsedServerNow)
+      ? parsedServerNow
+      : currentServerNowMs();
+
+    const parsedDeadline = Date.parse(state.firstMoveDeadline ?? "");
+    const nextRunningFor = state.clockRunningFor ?? null;
+    const nextDeadlineMs = Number.isFinite(parsedDeadline) ? parsedDeadline : null;
+
+    if (
+      nextRunningFor !== clockSnapshot.clockRunningFor ||
+      nextDeadlineMs !== clockSnapshot.firstMoveDeadlineMs ||
+      state.isGameOver
+    ) {
+      zeroPollKey = null;
+    }
+
+    clockSnapshot = {
+      baseWhiteMs: typeof state.whiteRemainingMs === "number" ? state.whiteRemainingMs : null,
+      baseBlackMs: typeof state.blackRemainingMs === "number" ? state.blackRemainingMs : null,
+      snapshotAtServerMs: snapshotServerMs,
+      clockRunningFor: state.isGameOver ? null : nextRunningFor,
+      firstMoveDeadlineMs: state.isGameOver ? null : nextDeadlineMs
+    };
+  }
+
+  function formatClockMs(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms)) {
+      return "--:--";
+    }
+    const clampedSec = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(clampedSec / 60);
+    const seconds = clampedSec % 60;
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
   }
 
   function currentPlayerName() {
@@ -220,15 +358,24 @@
   function formatWaitingElapsed(createdAtIso) {
     const createdMs = Date.parse(createdAtIso ?? "");
     if (!Number.isFinite(createdMs)) {
-      return "0秒";
+      return "0秒 / 3分00秒";
     }
-    const sec = Math.max(0, Math.floor((Date.now() - createdMs) / 1000));
-    if (sec < 60) {
-      return `${sec}秒`;
+    const sec = Math.max(0, Math.floor((currentServerNowMs() - createdMs) / 1000));
+    const cappedSec = Math.min(sec, QUICK_MATCH_TIMEOUT_SEC);
+    if (cappedSec < 60) {
+      return `${cappedSec}秒 / 3分00秒`;
     }
-    const minutes = Math.floor(sec / 60);
-    const remSec = sec % 60;
-    return `${minutes}分${remSec}秒`;
+    const minutes = Math.floor(cappedSec / 60);
+    const remSec = cappedSec % 60;
+    return `${minutes}分${remSec}秒 / 3分00秒`;
+  }
+
+  function waitingElapsedSeconds(createdAtIso) {
+    const createdMs = Date.parse(createdAtIso ?? "");
+    if (!Number.isFinite(createdMs)) {
+      return 0;
+    }
+    return Math.max(0, Math.floor((currentServerNowMs() - createdMs) / 1000));
   }
 
   function squareNotation(x, y) {
@@ -287,10 +434,22 @@
     }
   }
 
+  function stopClockTimer() {
+    if (clockTimerId !== null) {
+      clearInterval(clockTimerId);
+      clockTimerId = null;
+    }
+    if (zeroPollTimerId !== null) {
+      clearTimeout(zeroPollTimerId);
+      zeroPollTimerId = null;
+    }
+  }
+
   function stopAllTimers() {
     stopGamePolling();
     stopLobbyPolling();
     stopElapsedTimer();
+    stopClockTimer();
   }
 
   function updateBusyControls() {
@@ -300,7 +459,15 @@
     resumeGameBtn.disabled = busy;
     backToLobbyBtn.disabled = busy;
     cancelWaitingBtn.disabled = busy;
+    retryQuickMatchBtn.disabled = busy;
+    timeoutPlayAiBtn.disabled = busy;
     copyInviteBtn.disabled = busy;
+    renderTimeControlSelector();
+
+    const abortedLobbyBtn = document.getElementById("aborted-lobby-btn");
+    if (abortedLobbyBtn) {
+      abortedLobbyBtn.disabled = busy;
+    }
 
     const joinButtons = lobbyListEl.querySelectorAll("button.lobby-join-btn");
     for (const btn of joinButtons) {
@@ -308,7 +475,7 @@
     }
 
     const seatColor = mySeatColor();
-    resignBtn.disabled = !seatColor || !gameState || gameState.isGameOver || busy;
+    resignBtn.disabled = !seatColor || !gameState || gameState.isGameOver || quickMatchTimedOut || busy;
   }
 
   function setView(view) {
@@ -319,6 +486,7 @@
       headerSubtitleEl.textContent = "ロビーから対戦相手を見つけるか、AIと対戦してください";
       stopGamePolling();
       stopElapsedTimer();
+      stopClockTimer();
     } else {
       lobbyViewEl.hidden = true;
       gameViewEl.hidden = false;
@@ -369,11 +537,16 @@
       nameEl.className = "lobby-item-name";
       nameEl.textContent = item.whiteName || "ゲスト";
 
+      const tcEl = document.createElement("span");
+      tcEl.className = "tc-badge";
+      tcEl.textContent = item.timeControl || DEFAULT_TIME_CONTROL;
+
       const waitEl = document.createElement("span");
       waitEl.className = "lobby-item-wait";
       waitEl.textContent = formatElapsedAgo(item.waitingSeconds);
 
       info.appendChild(nameEl);
+      info.appendChild(tcEl);
       info.appendChild(waitEl);
 
       const joinBtn = document.createElement("button");
@@ -416,6 +589,7 @@
     const shouldRun =
       currentView === "game" &&
       gameState !== null &&
+      !quickMatchTimedOut &&
       gameState.status === "WaitingForOpponent" &&
       Boolean(gameState.isPublic);
 
@@ -424,20 +598,173 @@
       return;
     }
 
-    waitingElapsedEl.textContent = `経過: ${formatWaitingElapsed(gameState.createdAt)}`;
+    const updateWaiting = () => {
+      waitingElapsedEl.textContent = `経過: ${formatWaitingElapsed(gameState.createdAt)}`;
+      if (!quickMatchTimeoutPollSent && waitingElapsedSeconds(gameState.createdAt) >= QUICK_MATCH_TIMEOUT_SEC) {
+        quickMatchTimeoutPollSent = true;
+        const scheduledEpoch = stateEpoch;
+        pollGameState(scheduledEpoch);
+      }
+    };
+
+    updateWaiting();
     if (elapsedTimerId === null) {
       elapsedTimerId = setInterval(() => {
         if (
           currentView !== "game" ||
           !gameState ||
+          quickMatchTimedOut ||
           gameState.status !== "WaitingForOpponent" ||
           !gameState.isPublic
         ) {
           stopElapsedTimer();
           return;
         }
-        waitingElapsedEl.textContent = `経過: ${formatWaitingElapsed(gameState.createdAt)}`;
+        updateWaiting();
       }, ELAPSED_TIMER_INTERVAL_MS);
+    }
+  }
+
+  function scheduleZeroPoll(key) {
+    if (zeroPollKey === key || zeroPollTimerId !== null || busy || !gameState || gameState.isGameOver) {
+      return;
+    }
+    zeroPollKey = key;
+    const scheduledEpoch = stateEpoch;
+    zeroPollTimerId = setTimeout(async () => {
+      zeroPollTimerId = null;
+      if (scheduledEpoch !== stateEpoch || currentView !== "game" || !gameState || gameState.isGameOver) {
+        return;
+      }
+      await pollGameState(scheduledEpoch);
+    }, 250);
+  }
+
+  function updateClockDisplay() {
+    if (!gameState || !gameState.timeControl) {
+      topPlayerBarEl.hidden = true;
+      bottomPlayerBarEl.hidden = true;
+      firstMoveBannerEl.hidden = true;
+      firstMoveBannerEl.textContent = "";
+      return;
+    }
+
+    const flipped = isBoardFlipped();
+    const topColor = flipped ? "White" : "Black";
+    const bottomColor = flipped ? "Black" : "White";
+
+    const whiteDisplayName = gameState.whiteName || "ゲスト";
+    const blackDisplayName = gameState.blackJoined ? (gameState.blackName || "ゲスト") : "相手待ち";
+
+    topPlayerBarEl.hidden = false;
+    bottomPlayerBarEl.hidden = false;
+
+    topPlayerDotEl.className = `color-dot ${topColor.toLowerCase()}`;
+    bottomPlayerDotEl.className = `color-dot ${bottomColor.toLowerCase()}`;
+    topPlayerNameEl.textContent = topColor === "White" ? whiteDisplayName : blackDisplayName;
+    bottomPlayerNameEl.textContent = bottomColor === "White" ? whiteDisplayName : blackDisplayName;
+
+    const nowServerMs = currentServerNowMs();
+    const elapsedSinceSnap =
+      clockSnapshot.snapshotAtServerMs !== null
+        ? Math.max(0, nowServerMs - clockSnapshot.snapshotAtServerMs)
+        : 0;
+
+    let whiteMs = clockSnapshot.baseWhiteMs;
+    let blackMs = clockSnapshot.baseBlackMs;
+    if (gameState.status === "InProgress" && !gameState.isGameOver && clockSnapshot.clockRunningFor) {
+      if (clockSnapshot.clockRunningFor === "White" && typeof whiteMs === "number") {
+        whiteMs = Math.max(0, whiteMs - elapsedSinceSnap);
+      } else if (clockSnapshot.clockRunningFor === "Black" && typeof blackMs === "number") {
+        blackMs = Math.max(0, blackMs - elapsedSinceSnap);
+      }
+    }
+
+    const topMs = topColor === "White" ? whiteMs : blackMs;
+    const bottomMs = bottomColor === "White" ? whiteMs : blackMs;
+    const topActive =
+      gameState.status === "InProgress" && !gameState.isGameOver && clockSnapshot.clockRunningFor === topColor;
+    const bottomActive =
+      gameState.status === "InProgress" && !gameState.isGameOver && clockSnapshot.clockRunningFor === bottomColor;
+
+    topPlayerClockEl.textContent = formatClockMs(topMs);
+    topPlayerClockEl.classList.toggle("is-active", topActive);
+    topPlayerClockEl.classList.toggle("is-low-time", typeof topMs === "number" && topMs < LOW_TIME_THRESHOLD_MS);
+
+    bottomPlayerClockEl.textContent = formatClockMs(bottomMs);
+    bottomPlayerClockEl.classList.toggle("is-active", bottomActive);
+    bottomPlayerClockEl.classList.toggle("is-low-time", typeof bottomMs === "number" && bottomMs < LOW_TIME_THRESHOLD_MS);
+
+    if (
+      gameState.status === "InProgress" &&
+      !gameState.isGameOver &&
+      !quickMatchTimedOut &&
+      clockSnapshot.firstMoveDeadlineMs !== null
+    ) {
+      const remMs = Math.max(0, clockSnapshot.firstMoveDeadlineMs - nowServerMs);
+      const remSec = Math.ceil(remMs / 1000);
+      const seatColor = mySeatColor();
+      if (seatColor && gameState.currentTurn === seatColor) {
+        firstMoveBannerEl.textContent = `初手を指してください（残り ${remSec}秒）`;
+      } else if (seatColor) {
+        firstMoveBannerEl.textContent = `相手の初手待ち（残り ${remSec}秒）`;
+      } else {
+        firstMoveBannerEl.textContent = `初手待ち（残り ${remSec}秒）`;
+      }
+      firstMoveBannerEl.classList.toggle("is-urgent", remSec <= 10);
+      firstMoveBannerEl.hidden = false;
+
+      if (remMs <= 0) {
+        scheduleZeroPoll(`fm:${gameState.gameId}:${gameState.moveCount}:${clockSnapshot.firstMoveDeadlineMs}`);
+      }
+    } else {
+      firstMoveBannerEl.hidden = true;
+      firstMoveBannerEl.textContent = "";
+      firstMoveBannerEl.classList.remove("is-urgent");
+    }
+
+    if (
+      gameState.status === "InProgress" &&
+      !gameState.isGameOver &&
+      !quickMatchTimedOut &&
+      clockSnapshot.clockRunningFor
+    ) {
+      const activeMs = clockSnapshot.clockRunningFor === "White" ? whiteMs : blackMs;
+      if (typeof activeMs === "number" && activeMs <= 0) {
+        scheduleZeroPoll(`clk:${gameState.gameId}:${gameState.moveCount}:${clockSnapshot.clockRunningFor}`);
+      }
+    }
+  }
+
+  function syncClockTimer() {
+    const shouldRun =
+      currentView === "game" &&
+      gameState !== null &&
+      !gameState.isGameOver &&
+      !quickMatchTimedOut &&
+      Boolean(clockSnapshot.clockRunningFor || clockSnapshot.firstMoveDeadlineMs !== null);
+
+    updateClockDisplay();
+
+    if (!shouldRun) {
+      stopClockTimer();
+      return;
+    }
+
+    if (clockTimerId === null) {
+      clockTimerId = setInterval(() => {
+        if (
+          currentView !== "game" ||
+          !gameState ||
+          gameState.isGameOver ||
+          quickMatchTimedOut ||
+          (!clockSnapshot.clockRunningFor && clockSnapshot.firstMoveDeadlineMs === null)
+        ) {
+          stopClockTimer();
+          return;
+        }
+        updateClockDisplay();
+      }, CLOCK_TICK_INTERVAL_MS);
     }
   }
 
@@ -452,19 +779,36 @@
       seatEl.textContent = "-";
       seatEl.className = "seat-value";
       opponentBadgeEl.textContent = "-";
+      timeControlBadgeEl.hidden = true;
+      timeControlBadgeEl.textContent = "";
       opponentNameEl.textContent = "-";
       waitingPanelEl.hidden = true;
+      waitingPanelEl.classList.remove("is-timeout");
       waitingElapsedEl.hidden = true;
       inviteBoxEl.hidden = true;
+      retryQuickMatchBtn.hidden = true;
+      timeoutPlayAiBtn.hidden = true;
+      firstMoveBannerEl.hidden = true;
       winnerBannerEl.hidden = true;
+      winnerBannerEl.className = "banner banner-winner";
+      topPlayerBarEl.hidden = true;
+      bottomPlayerBarEl.hidden = true;
       selectionInfoEl.textContent = "選択中: なし";
       boardEl.innerHTML = "";
       stopElapsedTimer();
+      stopClockTimer();
       return;
     }
 
     gameIdEl.textContent = gameState.gameId;
     opponentBadgeEl.textContent = opponentLabel(gameState.opponent);
+    if (gameState.timeControl) {
+      timeControlBadgeEl.textContent = gameState.timeControl;
+      timeControlBadgeEl.hidden = false;
+    } else {
+      timeControlBadgeEl.textContent = "";
+      timeControlBadgeEl.hidden = true;
+    }
     opponentNameEl.textContent = formatOpponentName(gameState);
 
     const seatColor = mySeatColor();
@@ -476,8 +820,11 @@
       seatEl.textContent = "観戦";
     }
 
-    if (gameState.isGameOver) {
-      turnEl.textContent = "終了";
+    if (quickMatchTimedOut) {
+      turnEl.textContent = "タイムアウト";
+      turnEl.className = "turn-value";
+    } else if (gameState.isGameOver) {
+      turnEl.textContent = gameState.endReason === "Aborted" ? "中止" : "終了";
       turnEl.className = "turn-value";
     } else if (gameState.status === "WaitingForOpponent") {
       turnEl.textContent = "相手待ち";
@@ -487,8 +834,23 @@
       turnEl.className = `turn-value ${gameState.currentTurn.toLowerCase()}`;
     }
 
-    if (gameState.status === "WaitingForOpponent") {
+    if (quickMatchTimedOut) {
       waitingPanelEl.hidden = false;
+      waitingPanelEl.classList.add("is-timeout");
+      waitingTitleEl.textContent = "相手が見つかりませんでした";
+      waitingElapsedEl.hidden = false;
+      waitingElapsedEl.textContent = "経過: 3分00秒 / 3分00秒";
+      inviteBoxEl.hidden = true;
+      inviteInputEl.value = "";
+      copyFeedbackEl.textContent = "";
+      cancelWaitingBtn.hidden = true;
+      retryQuickMatchBtn.hidden = false;
+      timeoutPlayAiBtn.hidden = false;
+    } else if (gameState.status === "WaitingForOpponent") {
+      waitingPanelEl.hidden = false;
+      waitingPanelEl.classList.remove("is-timeout");
+      retryQuickMatchBtn.hidden = true;
+      timeoutPlayAiBtn.hidden = true;
       if (gameState.isPublic) {
         waitingTitleEl.textContent = "相手を探しています...";
         waitingElapsedEl.hidden = false;
@@ -510,27 +872,59 @@
       cancelWaitingBtn.hidden = seatColor !== "White";
     } else {
       waitingPanelEl.hidden = true;
+      waitingPanelEl.classList.remove("is-timeout");
       waitingElapsedEl.hidden = true;
       waitingElapsedEl.textContent = "";
       inviteBoxEl.hidden = true;
       copyFeedbackEl.textContent = "";
+      retryQuickMatchBtn.hidden = true;
+      timeoutPlayAiBtn.hidden = true;
     }
 
     syncElapsedTimer();
+    syncClockTimer();
 
-    if (gameState.isGameOver) {
-      if (gameState.isDraw) {
-        winnerBannerEl.textContent = "引き分け (Draw)";
+    winnerBannerEl.innerHTML = "";
+    winnerBannerEl.className = "banner banner-winner";
+    if (gameState.isGameOver && !quickMatchTimedOut) {
+      const textSpan = document.createElement("span");
+      if (gameState.endReason === "Aborted") {
+        winnerBannerEl.classList.add("banner-aborted");
+        if (seatColor && gameState.currentTurn === seatColor) {
+          textSpan.textContent = "初手の時間切れで対局を中止しました";
+        } else if (seatColor) {
+          textSpan.textContent = "相手が初手を指さなかったため対局を中止しました";
+        } else {
+          textSpan.textContent = "初手の時間切れにより対局を中止しました";
+        }
+        winnerBannerEl.appendChild(textSpan);
+
+        const lobbyBtn = document.createElement("button");
+        lobbyBtn.id = "aborted-lobby-btn";
+        lobbyBtn.type = "button";
+        lobbyBtn.className = "btn btn-secondary";
+        lobbyBtn.textContent = "ロビーに戻る";
+        lobbyBtn.addEventListener("click", () => onBackToLobbyClick());
+        winnerBannerEl.appendChild(lobbyBtn);
+      } else if (gameState.endReason === "TimeoutVsInsufficientMaterial") {
+        textSpan.textContent = "引き分け（時間切れ・相手の駒不足）";
+        winnerBannerEl.appendChild(textSpan);
+      } else if (gameState.endReason === "Timeout" && gameState.winner) {
+        textSpan.textContent = `勝者: ${colorLabel(gameState.winner)}（時間切れ）`;
+        winnerBannerEl.appendChild(textSpan);
+      } else if (gameState.endReason === "Resign" && gameState.winner) {
+        textSpan.textContent = `勝者: ${colorLabel(gameState.winner)}（${colorLabel(gameState.resignedBy)} が投了）`;
+        winnerBannerEl.appendChild(textSpan);
+      } else if (gameState.isDraw) {
+        textSpan.textContent = "引き分け (Draw)";
+        winnerBannerEl.appendChild(textSpan);
       } else if (gameState.winner) {
-        const reason = gameState.resignedBy
-          ? `（${colorLabel(gameState.resignedBy)} が投了）`
-          : "";
-        winnerBannerEl.textContent = `勝者: ${colorLabel(gameState.winner)} ${reason}`;
+        textSpan.textContent = `勝者: ${colorLabel(gameState.winner)}`;
+        winnerBannerEl.appendChild(textSpan);
       }
       winnerBannerEl.hidden = false;
     } else {
       winnerBannerEl.hidden = true;
-      winnerBannerEl.textContent = "";
     }
 
     selectionInfoEl.textContent = selectedSquare
@@ -602,6 +996,10 @@
       state.isGameOver,
       state.winner ?? "",
       state.isDraw,
+      state.endReason ?? "",
+      state.timeControl ?? "",
+      state.clockRunningFor ?? "",
+      state.firstMoveDeadline ?? "",
       state.yourColor ?? "",
       state.whiteName ?? "",
       state.blackName ?? "",
@@ -615,6 +1013,7 @@
       currentView !== "game" ||
       !gameState ||
       gameState.isGameOver ||
+      quickMatchTimedOut ||
       gameState.opponent !== "human"
     ) {
       return;
@@ -683,7 +1082,8 @@
       expectedEpoch !== stateEpoch ||
       currentView !== "game" ||
       !gameState ||
-      gameState.isGameOver
+      gameState.isGameOver ||
+      quickMatchTimedOut
     ) {
       return false;
     }
@@ -708,6 +1108,21 @@
       }
 
       if (res.status === 404) {
+        if (gameState.status === "WaitingForOpponent" && gameState.isPublic) {
+          stopAllTimers();
+          clearSeatStorage(gameId);
+          if (resumeGameInfo?.gameId === gameId) {
+            resumeGameInfo = null;
+          }
+          updateUrlGameParam(null);
+          seatToken = null;
+          inviteCode = null;
+          quickMatchTimedOut = true;
+          showError("");
+          render();
+          return false;
+        }
+
         stopGamePolling();
         clearSeatStorage(gameId);
         if (resumeGameInfo?.gameId === gameId) {
@@ -735,6 +1150,9 @@
           saveSeatToStorage(nextState.gameId, seatToken, nextState.yourColor, null);
         }
       }
+
+      syncClockSnapshot(nextState);
+      updateClockDisplay();
 
       if (stateSignature(nextState) === stateSignature(gameState)) {
         return !gameState.isGameOver;
@@ -780,6 +1198,9 @@
     seatToken = null;
     inviteCode = null;
     selectedSquare = null;
+    quickMatchTimedOut = false;
+    quickMatchTimeoutPollSent = false;
+    resetClockSnapshot();
     updateUrlGameParam(null);
     setView("lobby");
     showError(errorMessage);
@@ -797,6 +1218,9 @@
     inviteCode = code ?? null;
     selectedSquare = null;
     resumeGameInfo = null;
+    quickMatchTimedOut = false;
+    quickMatchTimeoutPollSent = false;
+    syncClockSnapshot(data);
     if (seatToken) {
       saveSeatToStorage(data.gameId, seatToken, data.yourColor, inviteCode);
     }
@@ -805,7 +1229,7 @@
   }
 
   async function onSquareClick(x, y) {
-    if (!gameState || busy || gameState.isGameOver || currentView !== "game") {
+    if (!gameState || busy || gameState.isGameOver || quickMatchTimedOut || currentView !== "game") {
       return;
     }
 
@@ -886,7 +1310,7 @@
       const res = await fetch("/api/matchmaking/quick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ playerName })
+        body: JSON.stringify({ playerName, timeControl: selectedTimeControl })
       });
       if (opEpoch !== stateEpoch) {
         return;
@@ -938,10 +1362,13 @@
 
     const opEpoch = stateEpoch;
     try {
+      const payload = opponent === "human"
+        ? { opponent, playerName, timeControl: selectedTimeControl }
+        : { opponent, playerName };
       const res = await fetch("/api/games", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ opponent, playerName })
+        body: JSON.stringify(payload)
       });
       if (opEpoch !== stateEpoch) {
         return;
@@ -1150,6 +1577,9 @@
       }
 
       gameState = data;
+      quickMatchTimedOut = false;
+      quickMatchTimeoutPollSent = false;
+      syncClockSnapshot(data);
       if (data.yourColor && token) {
         seatToken = token;
         const stored = loadSeatFromStorage(gameId);
@@ -1174,6 +1604,11 @@
 
   async function onBackToLobbyClick() {
     if (busy) {
+      return;
+    }
+
+    if (quickMatchTimedOut) {
+      await enterLobby("");
       return;
     }
 
@@ -1381,12 +1816,19 @@
 
       if (!res.ok) {
         selectedSquare = null;
-        showError(data.error ?? "その移動はできません。");
+        if (data?.state) {
+          gameState = data.state;
+          syncClockSnapshot(gameState);
+          showError(gameState.isGameOver ? "" : (data.error ?? "その移動はできません。"));
+        } else {
+          showError(data.error ?? "その移動はできません。");
+        }
         return;
       }
       selectedSquare = null;
       showError("");
       gameState = data;
+      syncClockSnapshot(data);
     } catch {
       if (opEpoch === stateEpoch) {
         selectedSquare = null;
@@ -1434,6 +1876,7 @@
         return;
       }
       gameState = data;
+      syncClockSnapshot(data);
     } catch {
       if (opEpoch === stateEpoch) {
         showError("サーバーとの通信に失敗しました。");
@@ -1486,6 +1929,8 @@
   async function initializeApp() {
     renderAxisLabels(false);
     playerNameInputEl.value = loadPlayerName();
+    selectedTimeControl = loadTimeControl();
+    renderTimeControlSelector();
 
     const params = new URLSearchParams(window.location.search);
     const urlGameId = params.get("game");
@@ -1560,8 +2005,19 @@
 
   playerNameInputEl.addEventListener("input", () => savePlayerName(playerNameInputEl.value));
   playerNameInputEl.addEventListener("change", () => savePlayerName(playerNameInputEl.value));
+  if (timeControlGroupEl) {
+    timeControlGroupEl.addEventListener("click", (event) => {
+      const btn = event.target.closest("button.tc-option");
+      if (!btn || busy) {
+        return;
+      }
+      selectTimeControl(btn.dataset.tc);
+    });
+  }
   quickMatchBtn.addEventListener("click", quickMatch);
   inviteFriendBtn.addEventListener("click", () => createGameWithOpponent("human"));
+  retryQuickMatchBtn.addEventListener("click", quickMatch);
+  timeoutPlayAiBtn.addEventListener("click", () => createGameWithOpponent("random"));
   opponentSelectEl.addEventListener("change", () => {
     const selected = opponentSelectEl.value;
     if (selected === "random" || selected === "db") {

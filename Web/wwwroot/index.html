@@ -35,6 +35,15 @@
             autocomplete="nickname">
         </div>
 
+        <div class="field-group">
+          <span id="time-control-label" class="field-label">持ち時間 (対人戦)</span>
+          <div id="time-control-group" class="time-control-group" role="radiogroup" aria-labelledby="time-control-label">
+            <button type="button" class="tc-option" role="radio" aria-checked="false" data-tc="5+0">5+0</button>
+            <button type="button" class="tc-option is-selected" role="radio" aria-checked="true" data-tc="10+0">10+0</button>
+            <button type="button" class="tc-option" role="radio" aria-checked="false" data-tc="15+10">15+10</button>
+          </div>
+        </div>
+
         <button id="quick-match-btn" type="button" class="btn btn-primary btn-block btn-lg">
           すぐ対戦
         </button>
@@ -70,6 +79,7 @@
             <span class="label">あなたの席:</span>
             <span id="seat-indicator" class="seat-value">-</span>
             <span id="opponent-badge" class="opponent-badge">-</span>
+            <span id="time-control-badge" class="tc-badge" hidden></span>
           </div>
         </div>
         <div class="opponent-row">
@@ -97,17 +107,35 @@
         </div>
         <div class="waiting-actions">
           <button id="cancel-waiting-btn" type="button" class="btn btn-secondary">キャンセル</button>
+          <button id="retry-quick-match-btn" type="button" class="btn btn-primary" hidden>もう一度探す</button>
+          <button id="timeout-play-ai-btn" type="button" class="btn btn-secondary" hidden>AIと対戦</button>
         </div>
       </section>
+
+      <div id="first-move-banner" class="banner banner-first-move" hidden></div>
 
       <div id="winner-banner" class="banner banner-winner" hidden></div>
 
       <section class="board-section" aria-label="チェス盤">
+        <div id="top-player-bar" class="player-bar" hidden>
+          <div class="player-bar-info">
+            <span id="top-player-dot" class="color-dot" aria-hidden="true"></span>
+            <span id="top-player-name" class="player-bar-name">-</span>
+          </div>
+          <span id="top-player-clock" class="player-clock" aria-live="off">--:--</span>
+        </div>
         <div class="board-wrapper">
           <div id="rank-labels" class="rank-labels" aria-hidden="true"></div>
           <div id="chess-board" class="chess-board" role="grid" aria-label="8x8 チェス盤"></div>
           <div class="corner-spacer" aria-hidden="true"></div>
           <div id="file-labels" class="file-labels" aria-hidden="true"></div>
+        </div>
+        <div id="bottom-player-bar" class="player-bar" hidden>
+          <div class="player-bar-info">
+            <span id="bottom-player-dot" class="color-dot" aria-hidden="true"></span>
+            <span id="bottom-player-name" class="player-bar-name">-</span>
+          </div>
+          <span id="bottom-player-clock" class="player-clock" aria-live="off">--:--</span>
         </div>
       </section>
 

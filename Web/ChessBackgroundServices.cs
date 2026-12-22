@@ -5,6 +5,7 @@ namespace ChessGame.Web;
 
 public sealed class GameCleanupHostedService : BackgroundService
 {
+    public static readonly TimeSpan TimeoutSweepInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(5);
     private readonly GameManager _gameManager;
     private readonly TimeProvider _timeProvider;
@@ -22,7 +23,8 @@ public sealed class GameCleanupHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(CleanupInterval, _timeProvider);
+        DateTimeOffset lastCleanup = _timeProvider.GetUtcNow();
+        using var timer = new PeriodicTimer(TimeoutSweepInterval, _timeProvider);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -32,10 +34,21 @@ public sealed class GameCleanupHostedService : BackgroundService
                     break;
                 }
 
-                int purged = _gameManager.PurgeExpiredGames();
-                if (purged > 0)
+                int swept = _gameManager.SweepTimeouts();
+                if (swept > 0)
                 {
-                    _logger.LogInformation("Purged {Count} expired game sessions.", purged);
+                    _logger.LogInformation("Swept {Count} timed-out or expired game sessions.", swept);
+                }
+
+                DateTimeOffset now = _timeProvider.GetUtcNow();
+                if (now - lastCleanup >= CleanupInterval)
+                {
+                    lastCleanup = now;
+                    int purged = _gameManager.PurgeExpiredGames();
+                    if (purged > 0)
+                    {
+                        _logger.LogInformation("Purged {Count} expired game sessions.", purged);
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

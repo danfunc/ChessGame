@@ -10,7 +10,7 @@ CP_HOST="${CP_HOST:-root@pve01.private.danfuncl.com}"
 CP_CTID="${CP_CTID:-114}"
 WORKER_IP="${WORKER_IP:-192.168.50.153}"
 NODE_PORT="${NODE_PORT:-30808}"
-IMAGE_NAME="chessgame-web:0.4.0"
+IMAGE_NAME="chessgame-web:0.5.0"
 KUBECTL_PREFIX="pct exec ${CP_CTID} -- env PATH=/run/wrappers/bin:/run/current-system/sw/bin k3s kubectl"
 
 TMP_DIR="$(mktemp -d /tmp/chessgame-web.XXXXXX)"
@@ -95,6 +95,8 @@ d2, _ = dec.raw_decode(s2)
 assert d1["status"] == "WaitingForOpponent" and d1["yourColor"] == "White"
 assert d2["status"] == "InProgress" and d2["yourColor"] == "Black"
 assert d1["gameId"] == d2["gameId"]
+assert d1["timeControl"] == "10+0" and d2["timeControl"] == "10+0"
+assert d2["whiteRemainingMs"] == 600000
 t1 = d1.get("seatToken")
 t2 = d2.get("seatToken")
 assert isinstance(t1, str) and t1 and isinstance(t2, str) and t2 and t1 != t2
@@ -103,6 +105,7 @@ print("QuickMatch smoke:", json.dumps({
     "status": d2["status"],
     "whiteName": d2["whiteName"],
     "blackName": d2["blackName"],
+    "timeControl": d2["timeControl"],
 }))
 '
 else

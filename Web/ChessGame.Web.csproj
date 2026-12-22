@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ContainerRepository>chessgame-web</ContainerRepository>
-    <ContainerImageTag>0.4.0</ContainerImageTag>
+    <ContainerImageTag>0.5.0</ContainerImageTag>
     <ContainerUser>1654</ContainerUser>
   </PropertyGroup>
 

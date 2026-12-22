@@ -71,7 +71,25 @@ public static class ChessGameWebApp
                 return Results.BadRequest(new ErrorResponse("opponent は human, random, db のいずれかを指定してください。"));
             }
 
-            CreateGameResponse game = manager.CreateGame(opponent, request?.PlayerName);
+            TimeControlSpec? timeControl = null;
+            if (!string.IsNullOrWhiteSpace(request?.TimeControl))
+            {
+                if (!GameManager.TryParseTimeControl(request.TimeControl, out TimeControlSpec parsedTc))
+                {
+                    return Results.BadRequest(new ErrorResponse("timeControl は 5+0, 10+0, 15+10 のいずれかを指定してください。"));
+                }
+
+                if (opponent == OpponentKind.Human)
+                {
+                    timeControl = parsedTc;
+                }
+            }
+            else if (opponent == OpponentKind.Human)
+            {
+                timeControl = TimeControlSpec.TenZero;
+            }
+
+            CreateGameResponse game = manager.CreateGame(opponent, request?.PlayerName, timeControl);
             return Results.Created($"/api/games/{game.GameId}", game);
         });
 
@@ -93,7 +111,12 @@ public static class ChessGameWebApp
                 }
             }
 
-            QuickMatchResponse response = manager.QuickMatch(request?.PlayerName);
+            if (!GameManager.TryParseTimeControl(request?.TimeControl, out TimeControlSpec timeControl))
+            {
+                return Results.BadRequest(new ErrorResponse("timeControl は 5+0, 10+0, 15+10 のいずれかを指定してください。"));
+            }
+
+            QuickMatchResponse response = manager.QuickMatch(request?.PlayerName, timeControl);
             return Results.Ok(response);
         });
 
@@ -204,7 +227,7 @@ public static class ChessGameWebApp
             if (!result.Succeeded)
             {
                 return Results.Json(
-                    new ErrorResponse(result.ErrorMessage ?? "移動に失敗しました。"),
+                    new ErrorResponse(result.ErrorMessage ?? "移動に失敗しました。", result.State),
                     statusCode: result.StatusCode);
             }
 

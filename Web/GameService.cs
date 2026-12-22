@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -20,11 +21,18 @@ public enum GameStatus
     GameOver
 }
 
-public sealed record CreateGameRequest(string? Opponent = null, string? PlayerName = null);
+public readonly record struct TimeControlSpec(string Name, long InitialMs, long IncrementMs)
+{
+    public static readonly TimeControlSpec FiveZero = new("5+0", 5 * 60 * 1000L, 0L);
+    public static readonly TimeControlSpec TenZero = new("10+0", 10 * 60 * 1000L, 0L);
+    public static readonly TimeControlSpec FifteenTen = new("15+10", 15 * 60 * 1000L, 10 * 1000L);
+}
+
+public sealed record CreateGameRequest(string? Opponent = null, string? PlayerName = null, string? TimeControl = null);
 
 public sealed record JoinGameRequest(string? InviteCode, string? PlayerName = null);
 
-public sealed record QuickMatchRequest(string? PlayerName = null);
+public sealed record QuickMatchRequest(string? PlayerName = null, string? TimeControl = null);
 
 public sealed record JoinLobbyRequest(string? PlayerName = null);
 
@@ -38,7 +46,8 @@ public sealed record LobbyGameDto(
     string GameId,
     string WhiteName,
     long WaitingSeconds,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string TimeControl);
 
 public sealed record GameStateDto(
     string GameId,
@@ -58,7 +67,14 @@ public sealed record GameStateDto(
     bool IsPublic,
     string WhiteName,
     string? BlackName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? TimeControl,
+    long? WhiteRemainingMs,
+    long? BlackRemainingMs,
+    string? ClockRunningFor,
+    DateTimeOffset? FirstMoveDeadline,
+    DateTimeOffset ServerNow,
+    string? EndReason);
 
 public sealed record CreateGameResponse(
     string GameId,
@@ -80,7 +96,14 @@ public sealed record CreateGameResponse(
     bool IsPublic,
     string WhiteName,
     string? BlackName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? TimeControl,
+    long? WhiteRemainingMs,
+    long? BlackRemainingMs,
+    string? ClockRunningFor,
+    DateTimeOffset? FirstMoveDeadline,
+    DateTimeOffset ServerNow,
+    string? EndReason);
 
 public sealed record JoinGameResponse(
     string GameId,
@@ -101,7 +124,14 @@ public sealed record JoinGameResponse(
     bool IsPublic,
     string WhiteName,
     string? BlackName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? TimeControl,
+    long? WhiteRemainingMs,
+    long? BlackRemainingMs,
+    string? ClockRunningFor,
+    DateTimeOffset? FirstMoveDeadline,
+    DateTimeOffset ServerNow,
+    string? EndReason);
 
 public sealed record QuickMatchResponse(
     string GameId,
@@ -122,11 +152,20 @@ public sealed record QuickMatchResponse(
     bool IsPublic,
     string WhiteName,
     string? BlackName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? TimeControl,
+    long? WhiteRemainingMs,
+    long? BlackRemainingMs,
+    string? ClockRunningFor,
+    DateTimeOffset? FirstMoveDeadline,
+    DateTimeOffset ServerNow,
+    string? EndReason);
 
 public sealed record CancelGameResponse(string GameId, bool Canceled);
 
-public sealed record ErrorResponse(string Error);
+public sealed record ErrorResponse(
+    string Error,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameStateDto? State = null);
 
 public sealed record OperationResult(bool Succeeded, int StatusCode, GameStateDto? State, string? ErrorMessage);
 
@@ -141,6 +180,15 @@ public sealed class GameSession
     public Turn Turn { get; }
     public OpponentKind Opponent { get; }
     public bool IsPublic { get; }
+    public bool IsQuickMatch { get; }
+    public TimeControlSpec? TimeControl { get; }
+    public long? WhiteRemainingMs { get; set; }
+    public long? BlackRemainingMs { get; set; }
+    public bool WhiteFirstMoveDone { get; set; }
+    public bool BlackFirstMoveDone { get; set; }
+    public DateTimeOffset? FirstMoveDeadline { get; set; }
+    public DateTimeOffset? ClockStartedAt { get; set; }
+    public string? EndReason { get; set; }
     public DateTimeOffset CreatedAt { get; }
     public long CreatedSequence { get; }
     public GameStatus Status { get; set; }
@@ -178,13 +226,19 @@ public sealed class GameSession
         bool isPublic = false,
         string whiteName = GameManager.DefaultPlayerName,
         string? blackName = null,
-        long createdSequence = 0)
+        long createdSequence = 0,
+        bool isQuickMatch = false,
+        TimeControlSpec? timeControl = null)
     {
         Id = id;
         Board = board;
         Turn = turn;
         Opponent = opponent;
         IsPublic = isPublic;
+        IsQuickMatch = isQuickMatch;
+        TimeControl = timeControl;
+        WhiteRemainingMs = timeControl?.InitialMs;
+        BlackRemainingMs = timeControl?.InitialMs;
         CreatedAt = createdAt;
         CreatedSequence = createdSequence;
         Status = status;
@@ -203,6 +257,9 @@ public sealed class GameManager
     public const int DefaultMaxGames = 1000;
     public const string DefaultPlayerName = "ゲスト";
     public const int MaxPlayerNameLength = 20;
+    public const string DefaultTimeControl = "10+0";
+    public static readonly TimeSpan FirstMoveTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan QuickMatchSearchTimeout = TimeSpan.FromMinutes(3);
     // Chrome は裏に回ったタブのタイマーを 5 分後から 1 分に 1 回まで絞るため、
     // 30 秒だと裏で待っている人が一覧と自動マッチングから断続的に消えるのを防ぐ目的で 75 秒にする。
     public static readonly TimeSpan LobbyPresenceTimeout = TimeSpan.FromSeconds(75);
@@ -256,6 +313,31 @@ public sealed class GameManager
                 PurgeExpiredGamesLocked(_timeProvider.GetUtcNow());
                 return _games.Count;
             }
+        }
+    }
+
+    public static bool TryParseTimeControl(string? raw, out TimeControlSpec spec)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            spec = TimeControlSpec.TenZero;
+            return true;
+        }
+
+        switch (raw.Trim())
+        {
+            case "5+0":
+                spec = TimeControlSpec.FiveZero;
+                return true;
+            case "10+0":
+                spec = TimeControlSpec.TenZero;
+                return true;
+            case "15+10":
+                spec = TimeControlSpec.FifteenTen;
+                return true;
+            default:
+                spec = default;
+                return false;
         }
     }
 
@@ -334,7 +416,7 @@ public sealed class GameManager
         return result.Length == 0 ? DefaultPlayerName : result;
     }
 
-    public CreateGameResponse CreateGame(OpponentKind opponent = OpponentKind.Human, string? playerName = null)
+    public CreateGameResponse CreateGame(OpponentKind opponent = OpponentKind.Human, string? playerName = null, TimeControlSpec? timeControl = null)
     {
         var board = new Board(ChessRulesHelper.CreatePiece);
         board.Initialize();
@@ -346,6 +428,9 @@ public sealed class GameManager
         bool blackJoined = opponent != OpponentKind.Human;
         string whiteName = NormalizePlayerName(playerName);
         string? blackName = FormatAiBlackName(opponent);
+        TimeControlSpec? resolvedTimeControl = opponent == OpponentKind.Human
+            ? (timeControl ?? TimeControlSpec.TenZero)
+            : null;
 
         GameSession session;
         GameStateDto dto;
@@ -366,12 +451,14 @@ public sealed class GameManager
                 isPublic: false,
                 whiteName: whiteName,
                 blackName: blackName,
-                createdSequence: ++_nextCreatedSequence);
+                createdSequence: ++_nextCreatedSequence,
+                isQuickMatch: false,
+                timeControl: resolvedTimeControl);
 
             LinkedListNode<GameSession> node = _lruOrder.AddLast(session);
             _games[id] = node;
             EvictOverflowLocked();
-            dto = ToDto(session, PlayerColor.White);
+            dto = ToDto(session, PlayerColor.White, now);
         }
 
         return new CreateGameResponse(
@@ -394,7 +481,14 @@ public sealed class GameManager
             dto.IsPublic,
             dto.WhiteName,
             dto.BlackName,
-            dto.CreatedAt);
+            dto.CreatedAt,
+            dto.TimeControl,
+            dto.WhiteRemainingMs,
+            dto.BlackRemainingMs,
+            dto.ClockRunningFor,
+            dto.FirstMoveDeadline,
+            dto.ServerNow,
+            dto.EndReason);
     }
 
     public JoinResult JoinGame(string gameId, string? inviteCode, string? playerName = null)
@@ -433,21 +527,25 @@ public sealed class GameManager
                 return new JoinResult(false, StatusCodes.Status403Forbidden, null, "招待コードが正しくありません。");
             }
 
+            DateTimeOffset now = _timeProvider.GetUtcNow();
             string blackToken = GenerateSecretToken(32);
             session.BlackToken = blackToken;
             session.BlackJoined = true;
             session.BlackName = normalizedName;
             session.Status = GameStatus.InProgress;
-            session.LastStateChangedAt = _timeProvider.GetUtcNow();
+            session.LastStateChangedAt = now;
+            session.FirstMoveDeadline = now + FirstMoveTimeout;
+            session.ClockStartedAt = null;
 
-            GameStateDto dto = ToDto(session, PlayerColor.Black);
+            GameStateDto dto = ToDto(session, PlayerColor.Black, now);
             return new JoinResult(true, StatusCodes.Status200OK, ToJoinGameResponse(dto, blackToken), null);
         }
     }
 
-    public QuickMatchResponse QuickMatch(string? playerName = null)
+    public QuickMatchResponse QuickMatch(string? playerName = null, TimeControlSpec? timeControl = null)
     {
         string normalizedName = NormalizePlayerName(playerName);
+        TimeControlSpec resolvedTimeControl = timeControl ?? TimeControlSpec.TenZero;
 
         lock (_storeLock)
         {
@@ -479,17 +577,24 @@ public sealed class GameManager
                         continue;
                     }
 
+                    if (session.TimeControl?.Name != resolvedTimeControl.Name)
+                    {
+                        continue;
+                    }
+
                     string blackToken = GenerateSecretToken(32);
                     session.BlackToken = blackToken;
                     session.BlackJoined = true;
                     session.BlackName = normalizedName;
                     session.Status = GameStatus.InProgress;
                     session.LastStateChangedAt = now;
+                    session.FirstMoveDeadline = now + FirstMoveTimeout;
+                    session.ClockStartedAt = null;
 
                     _lruOrder.Remove(candidate);
                     _lruOrder.AddLast(candidate);
 
-                    GameStateDto dto = ToDto(session, PlayerColor.Black);
+                    GameStateDto dto = ToDto(session, PlayerColor.Black, now);
                     return ToQuickMatchResponse(dto, PlayerColor.Black.ToString(), blackToken);
                 }
             }
@@ -512,13 +617,15 @@ public sealed class GameManager
                 isPublic: true,
                 whiteName: normalizedName,
                 blackName: null,
-                createdSequence: ++_nextCreatedSequence);
+                createdSequence: ++_nextCreatedSequence,
+                isQuickMatch: true,
+                timeControl: resolvedTimeControl);
 
             LinkedListNode<GameSession> node = _lruOrder.AddLast(newSession);
             _games[id] = node;
             EvictOverflowLocked();
 
-            GameStateDto createdDto = ToDto(newSession, PlayerColor.White);
+            GameStateDto createdDto = ToDto(newSession, PlayerColor.White, now);
             return ToQuickMatchResponse(createdDto, PlayerColor.White.ToString(), whiteToken);
         }
     }
@@ -550,7 +657,12 @@ public sealed class GameManager
                     entries.Add((
                         session.CreatedAt,
                         session.CreatedSequence,
-                        new LobbyGameDto(session.Id, session.WhiteName, waitingSeconds, session.CreatedAt)));
+                        new LobbyGameDto(
+                            session.Id,
+                            session.WhiteName,
+                            waitingSeconds,
+                            session.CreatedAt,
+                            session.TimeControl?.Name ?? DefaultTimeControl)));
                 }
             }
 
@@ -592,6 +704,14 @@ public sealed class GameManager
                     return new JoinResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
                 }
 
+                if (IsQuickMatchExpiredLocked(session, now))
+                {
+                    session.IsCanceled = true;
+                    _lruOrder.Remove(node);
+                    _games.Remove(gameId);
+                    return new JoinResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
+                }
+
                 if (session.IsGameOver)
                 {
                     return new JoinResult(false, StatusCodes.Status409Conflict, null, "このゲームはすでに終了しています。");
@@ -613,11 +733,13 @@ public sealed class GameManager
                 session.BlackName = normalizedName;
                 session.Status = GameStatus.InProgress;
                 session.LastStateChangedAt = now;
+                session.FirstMoveDeadline = now + FirstMoveTimeout;
+                session.ClockStartedAt = null;
 
                 _lruOrder.Remove(node);
                 _lruOrder.AddLast(node);
 
-                GameStateDto dto = ToDto(session, PlayerColor.Black);
+                GameStateDto dto = ToDto(session, PlayerColor.Black, now);
                 return new JoinResult(true, StatusCodes.Status200OK, ToJoinGameResponse(dto, blackToken), null);
             }
         }
@@ -627,7 +749,8 @@ public sealed class GameManager
     {
         lock (_storeLock)
         {
-            PurgeExpiredGamesLocked(_timeProvider.GetUtcNow());
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            PurgeExpiredGamesLocked(now);
 
             if (!_games.TryGetValue(gameId, out LinkedListNode<GameSession>? node))
             {
@@ -644,6 +767,14 @@ public sealed class GameManager
             {
                 if (session.IsCanceled)
                 {
+                    return new CancelResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
+                }
+
+                if (IsQuickMatchExpiredLocked(session, now))
+                {
+                    session.IsCanceled = true;
+                    _lruOrder.Remove(node);
+                    _games.Remove(gameId);
                     return new CancelResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
                 }
 
@@ -680,13 +811,21 @@ public sealed class GameManager
                 return null;
             }
 
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (IsQuickMatchExpiredLocked(session, now))
+            {
+                return null;
+            }
+
+            EvaluateTimeoutsLocked(session, now);
+
             PlayerColor? yourColor = ResolveSeatColor(session, seatToken);
             if (yourColor == PlayerColor.White)
             {
-                session.LastWhiteHeartbeatAt = _timeProvider.GetUtcNow();
+                session.LastWhiteHeartbeatAt = now;
             }
 
-            return ToDto(session, yourColor);
+            return ToDto(session, yourColor, now);
         }
     }
 
@@ -703,6 +842,9 @@ public sealed class GameManager
             {
                 return null;
             }
+
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            EvaluateTimeoutsLocked(session, now);
 
             if (session.IsGameOver)
             {
@@ -743,8 +885,19 @@ public sealed class GameManager
                 return new OperationResult(false, StatusCodes.Status409Conflict, null, "対戦相手の参加を待っています。");
             }
 
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            EvaluateTimeoutsLocked(session, now);
+
             if (session.IsGameOver)
             {
+                if (session.EndReason is "Timeout" or "TimeoutVsInsufficientMaterial" or "Aborted")
+                {
+                    string message = session.EndReason == "Aborted"
+                        ? "初手の時間切れにより対局は中止されました。"
+                        : "時間切れのため着手できません。";
+                    return new OperationResult(false, StatusCodes.Status409Conflict, ToDto(session, callerColor, now), message);
+                }
+
                 return new OperationResult(false, StatusCodes.Status400BadRequest, null, "このゲームはすでに終了しています。");
             }
 
@@ -781,7 +934,66 @@ public sealed class GameManager
                 return new OperationResult(false, StatusCodes.Status400BadRequest, null, "その移動はできません。");
             }
 
-            ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value);
+            if (session.Opponent == OpponentKind.Human && session.TimeControl.HasValue)
+            {
+                if (!session.WhiteFirstMoveDone)
+                {
+                    session.WhiteFirstMoveDone = true;
+                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    if (!session.IsGameOver)
+                    {
+                        session.FirstMoveDeadline = now + FirstMoveTimeout;
+                        session.ClockStartedAt = null;
+                    }
+                    else
+                    {
+                        session.FirstMoveDeadline = null;
+                        session.ClockStartedAt = null;
+                    }
+                }
+                else if (!session.BlackFirstMoveDone)
+                {
+                    session.BlackFirstMoveDone = true;
+                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    if (!session.IsGameOver)
+                    {
+                        session.FirstMoveDeadline = null;
+                        session.ClockStartedAt = now;
+                    }
+                    else
+                    {
+                        session.FirstMoveDeadline = null;
+                        session.ClockStartedAt = null;
+                    }
+                }
+                else
+                {
+                    long elapsedMs = Math.Max(0L, (long)(now - session.ClockStartedAt!.Value).TotalMilliseconds);
+                    if (callerColor.Value == PlayerColor.White)
+                    {
+                        session.WhiteRemainingMs = Math.Max(0L, (session.WhiteRemainingMs ?? 0L) - elapsedMs) + session.TimeControl.Value.IncrementMs;
+                    }
+                    else
+                    {
+                        session.BlackRemainingMs = Math.Max(0L, (session.BlackRemainingMs ?? 0L) - elapsedMs) + session.TimeControl.Value.IncrementMs;
+                    }
+
+                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    if (!session.IsGameOver)
+                    {
+                        session.ClockStartedAt = now;
+                    }
+                    else
+                    {
+                        session.FirstMoveDeadline = null;
+                        session.ClockStartedAt = null;
+                    }
+                }
+            }
+            else
+            {
+                ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+            }
 
             if (!session.IsGameOver &&
                 session.Opponent is OpponentKind.Random or OpponentKind.Db &&
@@ -796,7 +1008,7 @@ public sealed class GameManager
 
                 if (aiMove is null)
                 {
-                    MarkDrawLocked(session, "NoLegalMoves");
+                    MarkDrawLocked(session, "NoLegalMoves", now);
                 }
                 else
                 {
@@ -804,11 +1016,12 @@ public sealed class GameManager
                         session,
                         new Square(aiMove.FromX, aiMove.FromY),
                         new Square(aiMove.ToX, aiMove.ToY),
-                        PlayerColor.Black);
+                        PlayerColor.Black,
+                        now);
                 }
             }
 
-            return new OperationResult(true, StatusCodes.Status200OK, ToDto(session, callerColor), null);
+            return new OperationResult(true, StatusCodes.Status200OK, ToDto(session, callerColor, now), null);
         }
     }
 
@@ -837,19 +1050,98 @@ public sealed class GameManager
                 return new OperationResult(false, StatusCodes.Status403Forbidden, null, "有効な席トークンではありません。");
             }
 
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            EvaluateTimeoutsLocked(session, now);
+
             if (session.IsGameOver)
             {
                 return new OperationResult(false, StatusCodes.Status400BadRequest, null, "このゲームはすでに終了しています。");
             }
 
+            if (session.ClockStartedAt.HasValue)
+            {
+                long elapsedMs = Math.Max(0L, (long)(now - session.ClockStartedAt.Value).TotalMilliseconds);
+                if (session.Turn.CurrentPlayer == PlayerColor.White)
+                {
+                    session.WhiteRemainingMs = Math.Max(0L, (session.WhiteRemainingMs ?? 0L) - elapsedMs);
+                }
+                else
+                {
+                    session.BlackRemainingMs = Math.Max(0L, (session.BlackRemainingMs ?? 0L) - elapsedMs);
+                }
+            }
+
+            session.FirstMoveDeadline = null;
+            session.ClockStartedAt = null;
+            session.EndReason = "Resign";
             PlayerColor loser = callerColor.Value;
             session.ResignedBy = loser;
             session.Winner = Judge.Resign(loser);
             session.Status = GameStatus.GameOver;
-            session.LastStateChangedAt = _timeProvider.GetUtcNow();
+            session.LastStateChangedAt = now;
             RecordGameOutcomeOnceLocked(session);
 
-            return new OperationResult(true, StatusCodes.Status200OK, ToDto(session, callerColor), null);
+            return new OperationResult(true, StatusCodes.Status200OK, ToDto(session, callerColor, now), null);
+        }
+    }
+
+    public int SweepTimeouts()
+    {
+        lock (_storeLock)
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            int affected = 0;
+            LinkedListNode<GameSession>? current = _lruOrder.First;
+            while (current is not null)
+            {
+                LinkedListNode<GameSession>? next = current.Next;
+                GameSession session = current.Value;
+
+                bool lockTaken = false;
+                bool remove = false;
+                bool transitioned = false;
+                try
+                {
+                    Monitor.TryEnter(session.SyncRoot, ref lockTaken);
+                    if (!lockTaken)
+                    {
+                        current = next;
+                        continue;
+                    }
+
+                    if (IsQuickMatchExpiredLocked(session, now))
+                    {
+                        session.IsCanceled = true;
+                        remove = true;
+                    }
+                    else
+                    {
+                        transitioned = EvaluateTimeoutsLocked(session, now);
+                    }
+                }
+                finally
+                {
+                    if (lockTaken)
+                    {
+                        Monitor.Exit(session.SyncRoot);
+                    }
+                }
+
+                if (remove)
+                {
+                    _lruOrder.Remove(current);
+                    _games.Remove(session.Id);
+                    affected++;
+                }
+                else if (transitioned)
+                {
+                    affected++;
+                }
+
+                current = next;
+            }
+
+            return affected;
         }
     }
 
@@ -861,7 +1153,7 @@ public sealed class GameManager
         }
     }
 
-    private void ApplyMoveAndEvaluateLocked(GameSession session, Square from, Square to, PlayerColor mover)
+    private void ApplyMoveAndEvaluateLocked(GameSession session, Square from, Square to, PlayerColor mover, DateTimeOffset now)
     {
         string positionKey = ChessRulesHelper.BuildPositionKey(session.Board, mover);
         string moveKey = ChessRulesHelper.ToMoveKey(from, to);
@@ -871,12 +1163,13 @@ public sealed class GameManager
         session.LastMove = new MoveRecord(from.X, from.Y, to.X, to.Y);
         session.MoveCount++;
         session.Turn.NextTurn();
-        session.LastStateChangedAt = _timeProvider.GetUtcNow();
+        session.LastStateChangedAt = now;
 
         PlayerColor? winner = Judge.CheckWinner(session.Board);
         if (winner is not null)
         {
             session.Winner = winner;
+            session.EndReason = "Checkmate";
             session.Status = GameStatus.GameOver;
             RecordGameOutcomeOnceLocked(session);
             return;
@@ -885,17 +1178,91 @@ public sealed class GameManager
         List<MoveRecord> nextLegalMoves = ChessRulesHelper.EnumerateLegalMoves(session.Board, session.Turn.CurrentPlayer);
         if (nextLegalMoves.Count == 0)
         {
-            MarkDrawLocked(session, "NoLegalMoves");
+            MarkDrawLocked(session, "NoLegalMoves", now);
         }
     }
 
-    private void MarkDrawLocked(GameSession session, string reason)
+    private void MarkDrawLocked(GameSession session, string reason, DateTimeOffset now)
     {
         session.IsDraw = true;
         session.DrawReason = reason;
+        session.EndReason = reason;
         session.Status = GameStatus.GameOver;
-        session.LastStateChangedAt = _timeProvider.GetUtcNow();
+        session.LastStateChangedAt = now;
         RecordGameOutcomeOnceLocked(session);
+    }
+
+    private bool EvaluateTimeoutsLocked(GameSession session, DateTimeOffset now)
+    {
+        if (session.IsCanceled || session.Status != GameStatus.InProgress || session.Opponent != OpponentKind.Human)
+        {
+            return false;
+        }
+
+        if (session.FirstMoveDeadline.HasValue)
+        {
+            if (now >= session.FirstMoveDeadline.Value)
+            {
+                DateTimeOffset endedAt = session.FirstMoveDeadline.Value;
+                session.Status = GameStatus.GameOver;
+                session.Winner = null;
+                session.IsDraw = false;
+                session.DrawReason = null;
+                session.ResignedBy = null;
+                session.EndReason = "Aborted";
+                session.FirstMoveDeadline = null;
+                session.ClockStartedAt = null;
+                session.LastStateChangedAt = endedAt;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (session.ClockStartedAt.HasValue && session.TimeControl.HasValue)
+        {
+            PlayerColor activeColor = session.Turn.CurrentPlayer;
+            long baseRemaining = (activeColor == PlayerColor.White ? session.WhiteRemainingMs : session.BlackRemainingMs) ?? 0L;
+            long elapsedMs = Math.Max(0L, (long)(now - session.ClockStartedAt.Value).TotalMilliseconds);
+            if (elapsedMs >= baseRemaining)
+            {
+                DateTimeOffset endedAt = session.ClockStartedAt.Value.AddMilliseconds(baseRemaining);
+                if (activeColor == PlayerColor.White)
+                {
+                    session.WhiteRemainingMs = 0L;
+                }
+                else
+                {
+                    session.BlackRemainingMs = 0L;
+                }
+
+                session.ClockStartedAt = null;
+                session.FirstMoveDeadline = null;
+                session.Status = GameStatus.GameOver;
+                session.LastStateChangedAt = endedAt;
+
+                PlayerColor opponent = activeColor == PlayerColor.White ? PlayerColor.Black : PlayerColor.White;
+                if (ChessRulesHelper.HasOnlyKing(session.Board, opponent))
+                {
+                    session.Winner = null;
+                    session.IsDraw = true;
+                    session.DrawReason = "TimeoutVsInsufficientMaterial";
+                    session.EndReason = "TimeoutVsInsufficientMaterial";
+                }
+                else
+                {
+                    session.Winner = opponent;
+                    session.IsDraw = false;
+                    session.DrawReason = null;
+                    session.EndReason = "Timeout";
+                }
+
+                RecordGameOutcomeOnceLocked(session);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void RecordGameOutcomeOnceLocked(GameSession session)
@@ -955,14 +1322,23 @@ public sealed class GameManager
                     continue;
                 }
 
-                TimeSpan ttl = session.Status switch
+                if (IsQuickMatchExpiredLocked(session, now))
                 {
-                    GameStatus.WaitingForOpponent => WaitingTtl,
-                    GameStatus.InProgress => InProgressTtl,
-                    GameStatus.GameOver => GameOverTtl,
-                    _ => InProgressTtl
-                };
-                expired = now - session.LastStateChangedAt >= ttl;
+                    session.IsCanceled = true;
+                    expired = true;
+                }
+                else
+                {
+                    EvaluateTimeoutsLocked(session, now);
+                    TimeSpan ttl = session.Status switch
+                    {
+                        GameStatus.WaitingForOpponent => WaitingTtl,
+                        GameStatus.InProgress => InProgressTtl,
+                        GameStatus.GameOver => GameOverTtl,
+                        _ => InProgressTtl
+                    };
+                    expired = now - session.LastStateChangedAt >= ttl;
+                }
             }
             finally
             {
@@ -1036,6 +1412,15 @@ public sealed class GameManager
         }
     }
 
+    private static bool IsQuickMatchExpiredLocked(GameSession session, DateTimeOffset now)
+    {
+        return session.IsQuickMatch &&
+               !session.IsCanceled &&
+               session.Status == GameStatus.WaitingForOpponent &&
+               !session.BlackJoined &&
+               now - session.CreatedAt >= QuickMatchSearchTimeout;
+    }
+
     private static bool IsPresenceActiveLocked(GameSession session, DateTimeOffset now)
     {
         return now - session.LastWhiteHeartbeatAt <= LobbyPresenceTimeout;
@@ -1047,6 +1432,7 @@ public sealed class GameManager
                !session.IsCanceled &&
                session.Status == GameStatus.WaitingForOpponent &&
                !session.BlackJoined &&
+               !IsQuickMatchExpiredLocked(session, now) &&
                IsPresenceActiveLocked(session, now);
     }
 
@@ -1081,7 +1467,14 @@ public sealed class GameManager
             dto.IsPublic,
             dto.WhiteName,
             dto.BlackName,
-            dto.CreatedAt);
+            dto.CreatedAt,
+            dto.TimeControl,
+            dto.WhiteRemainingMs,
+            dto.BlackRemainingMs,
+            dto.ClockRunningFor,
+            dto.FirstMoveDeadline,
+            dto.ServerNow,
+            dto.EndReason);
     }
 
     private static QuickMatchResponse ToQuickMatchResponse(GameStateDto dto, string yourColor, string seatToken)
@@ -1105,10 +1498,17 @@ public sealed class GameManager
             dto.IsPublic,
             dto.WhiteName,
             dto.BlackName,
-            dto.CreatedAt);
+            dto.CreatedAt,
+            dto.TimeControl,
+            dto.WhiteRemainingMs,
+            dto.BlackRemainingMs,
+            dto.ClockRunningFor,
+            dto.FirstMoveDeadline,
+            dto.ServerNow,
+            dto.EndReason);
     }
 
-    private static GameStateDto ToDto(GameSession session, PlayerColor? yourColor)
+    private static GameStateDto ToDto(GameSession session, PlayerColor? yourColor, DateTimeOffset now)
     {
         var boardRows = new SquarePieceDto?[8][];
         for (int y = 0; y < 8; y++)
@@ -1128,6 +1528,28 @@ public sealed class GameManager
             boardRows[y] = row;
         }
 
+        long? whiteRemainingMs = session.WhiteRemainingMs;
+        long? blackRemainingMs = session.BlackRemainingMs;
+        string? clockRunningFor = null;
+        if (session.Status == GameStatus.InProgress && session.ClockStartedAt.HasValue)
+        {
+            long elapsedMs = Math.Max(0L, (long)(now - session.ClockStartedAt.Value).TotalMilliseconds);
+            PlayerColor active = session.Turn.CurrentPlayer;
+            clockRunningFor = active.ToString();
+            if (active == PlayerColor.White && whiteRemainingMs.HasValue)
+            {
+                whiteRemainingMs = Math.Max(0L, whiteRemainingMs.Value - elapsedMs);
+            }
+            else if (active == PlayerColor.Black && blackRemainingMs.HasValue)
+            {
+                blackRemainingMs = Math.Max(0L, blackRemainingMs.Value - elapsedMs);
+            }
+        }
+
+        DateTimeOffset? firstMoveDeadline = session.Status == GameStatus.InProgress
+            ? session.FirstMoveDeadline
+            : null;
+
         return new GameStateDto(
             session.Id,
             FormatOpponent(session.Opponent),
@@ -1146,7 +1568,14 @@ public sealed class GameManager
             session.IsPublic,
             session.WhiteName,
             session.BlackName,
-            session.CreatedAt);
+            session.CreatedAt,
+            session.TimeControl?.Name,
+            whiteRemainingMs,
+            blackRemainingMs,
+            clockRunningFor,
+            firstMoveDeadline,
+            now,
+            session.EndReason);
     }
 
     public static string FormatOpponent(OpponentKind opponent)

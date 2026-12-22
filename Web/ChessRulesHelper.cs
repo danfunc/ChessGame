@@ -41,6 +41,35 @@ public static class ChessRulesHelper
         return moves;
     }
 
+    public static bool HasOnlyKing(Board board, PlayerColor color)
+    {
+        bool hasKing = false;
+        for (int y = 0; y < 8; y++)
+        {
+            for (int x = 0; x < 8; x++)
+            {
+                var sq = new Square(x, y);
+                Piece? piece = board.PieceAt(sq);
+                if (piece is null || piece.Color != color)
+                {
+                    continue;
+                }
+
+                PieceKind? kind = board.KindAt(sq);
+                if (kind == PieceKind.King)
+                {
+                    hasKing = true;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+        }
+
+        return hasKing;
+    }
+
     public static string BuildPositionKey(Board board, PlayerColor sideToMove)
     {
         Span<char> chars = stackalloc char[66];

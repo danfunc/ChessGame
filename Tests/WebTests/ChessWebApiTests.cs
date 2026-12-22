@@ -10,6 +10,8 @@ namespace ChessGame.WebTests;
 
 public sealed class MutableTimeProvider : TimeProvider
 {
+    private readonly object _timersLock = new();
+    private readonly List<ManualTimer> _timers = new();
     private DateTimeOffset _utcNow;
 
     public MutableTimeProvider(DateTimeOffset? initialUtcNow = null)
@@ -20,6 +22,89 @@ public sealed class MutableTimeProvider : TimeProvider
     public override DateTimeOffset GetUtcNow() => _utcNow;
 
     public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state, dueTime);
+        lock (_timersLock)
+        {
+            _timers.Add(timer);
+        }
+
+        return timer;
+    }
+
+    public int TriggerTimers()
+    {
+        List<ManualTimer> snapshot;
+        lock (_timersLock)
+        {
+            snapshot = _timers.Where(t => t.IsEnabledLocked).ToList();
+        }
+
+        foreach (ManualTimer timer in snapshot)
+        {
+            timer.Invoke();
+        }
+
+        return snapshot.Count;
+    }
+
+    private sealed class ManualTimer : ITimer
+    {
+        private readonly MutableTimeProvider _owner;
+        private readonly TimerCallback _callback;
+        private readonly object? _state;
+        private bool _enabled;
+        private bool _disposed;
+
+        public ManualTimer(MutableTimeProvider owner, TimerCallback callback, object? state, TimeSpan dueTime)
+        {
+            _owner = owner;
+            _callback = callback;
+            _state = state;
+            _enabled = dueTime != Timeout.InfiniteTimeSpan;
+        }
+
+        public bool IsEnabledLocked => !_disposed && _enabled;
+
+        public void Invoke() => _callback(_state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_owner._timersLock)
+            {
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                _enabled = dueTime != Timeout.InfiniteTimeSpan;
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_owner._timersLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _enabled = false;
+                _owner._timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 }
 
 public sealed class ChessWebApiServerFixture : IAsyncLifetime
@@ -910,9 +995,8 @@ public sealed class GameManagerEvictionTests
             time.Advance(TimeSpan.FromMinutes(2)); // 61 minutes since creation, polled at 50m & 59m
             Assert.Null(manager.GetGame(waitingGame.GameId));
 
-            // 2. InProgress TTL = 24 hours, polling does NOT extend, MakeMove DOES extend
-            CreateGameResponse activeGame = manager.CreateGame(OpponentKind.Human);
-            Assert.True(manager.JoinGame(activeGame.GameId, activeGame.InviteCode).Succeeded);
+            // 2. InProgress TTL = 24 hours (clockless AI game), polling does NOT extend, MakeMove DOES extend
+            CreateGameResponse activeGame = manager.CreateGame(OpponentKind.Random);
 
             time.Advance(TimeSpan.FromHours(23));
             Assert.NotNull(manager.GetGame(activeGame.GameId));

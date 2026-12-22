@@ -207,7 +207,7 @@ public sealed class LobbyAndMatchmakingTests
 
         JsonElement item = doc.RootElement[0];
         var keys = item.EnumerateObject().Select(p => p.Name).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        Assert.Equal(new[] { "createdAt", "gameId", "waitingSeconds", "whiteName" }, keys);
+        Assert.Equal(new[] { "createdAt", "gameId", "timeControl", "waitingSeconds", "whiteName" }, keys);
 
         // Unit test: GetLobbyGames() must NOT extend LRU order
         string lruDb = Path.Combine(env.TempDir, "lru.db");
@@ -229,7 +229,7 @@ public sealed class LobbyAndMatchmakingTests
         Assert.NotNull(lruManager.GetGame(p2.GameId));
         Assert.NotNull(lruManager.GetGame(p3.GameId));
 
-        // Unit test: GetLobbyGames() and White heartbeat must NOT extend 1h WaitingTtl
+        // Unit test: (a) GetLobbyGames() and White heartbeat must NOT extend 3m QuickMatchSearchTimeout
         string ttlDb = Path.Combine(env.TempDir, "ttl.db");
         var ttlTime = new MutableTimeProvider();
         var ttlManager = new GameManager(
@@ -238,19 +238,30 @@ public sealed class LobbyAndMatchmakingTests
             statsStore: new MoveStatsStore(ttlDb),
             randomSource: new SeededRandomSource(1));
 
-        QuickMatchResponse waiting = ttlManager.QuickMatch("Waiter");
-        ttlTime.Advance(TimeSpan.FromMinutes(25));
-        Assert.NotNull(ttlManager.GetGame(waiting.GameId, waiting.SeatToken)); // heartbeat only
+        QuickMatchResponse quickWaiting = ttlManager.QuickMatch("QuickWaiter");
+        ttlTime.Advance(TimeSpan.FromMinutes(1));
+        Assert.NotNull(ttlManager.GetGame(quickWaiting.GameId, quickWaiting.SeatToken)); // heartbeat only
         Assert.Single(ttlManager.GetLobbyGames());
-        ttlTime.Advance(TimeSpan.FromMinutes(25)); // 50m elapsed
-        Assert.NotNull(ttlManager.GetGame(waiting.GameId, waiting.SeatToken)); // heartbeat only
+        ttlTime.Advance(TimeSpan.FromMinutes(1)); // 2m elapsed
+        Assert.NotNull(ttlManager.GetGame(quickWaiting.GameId, quickWaiting.SeatToken)); // heartbeat only
         Assert.Single(ttlManager.GetLobbyGames());
-        ttlTime.Advance(TimeSpan.FromMinutes(9)); // 59m elapsed
-        Assert.NotNull(ttlManager.GetGame(waiting.GameId, waiting.SeatToken)); // heartbeat only
+        ttlTime.Advance(TimeSpan.FromSeconds(59)); // 2m59s elapsed
+        Assert.NotNull(ttlManager.GetGame(quickWaiting.GameId, quickWaiting.SeatToken)); // heartbeat only
         Assert.Single(ttlManager.GetLobbyGames());
-        ttlTime.Advance(TimeSpan.FromMinutes(2)); // 61m elapsed
+        ttlTime.Advance(TimeSpan.FromSeconds(1)); // 3m00s elapsed
         Assert.Empty(ttlManager.GetLobbyGames());
-        Assert.Null(ttlManager.GetGame(waiting.GameId, waiting.SeatToken));
+        Assert.Null(ttlManager.GetGame(quickWaiting.GameId, quickWaiting.SeatToken));
+
+        // Unit test: (b) White heartbeat must NOT extend 1h WaitingTtl on a private invite game
+        CreateGameResponse privateWaiting = ttlManager.CreateGame(OpponentKind.Human, "Waiter");
+        ttlTime.Advance(TimeSpan.FromMinutes(25));
+        Assert.NotNull(ttlManager.GetGame(privateWaiting.GameId, privateWaiting.SeatToken)); // heartbeat only
+        ttlTime.Advance(TimeSpan.FromMinutes(25)); // 50m elapsed
+        Assert.NotNull(ttlManager.GetGame(privateWaiting.GameId, privateWaiting.SeatToken)); // heartbeat only
+        ttlTime.Advance(TimeSpan.FromMinutes(9)); // 59m elapsed
+        Assert.NotNull(ttlManager.GetGame(privateWaiting.GameId, privateWaiting.SeatToken)); // heartbeat only
+        ttlTime.Advance(TimeSpan.FromMinutes(2)); // 61m elapsed
+        Assert.Null(ttlManager.GetGame(privateWaiting.GameId, privateWaiting.SeatToken));
     }
 
     [Fact]
