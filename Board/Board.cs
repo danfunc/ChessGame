@@ -90,10 +90,16 @@ public class Board : IBoard
     /// <param name="promotion">昇格先。最終段に進むポーンで <c>null</c> ならクイーン。</param>
     /// <returns>取得した駒。取った駒がない場合は <c>null</c>。</returns>
     /// <exception cref="InvalidOperationException">移動元のマスが空の場合。</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="promotion"/> がクイーン、ルーク、ビショップ、ナイト以外の場合。</exception>
     public Piece? CommitMove(Square from, Square to, PieceKind? promotion = null)
     {
         Piece moving = _pieces[from.Y, from.X]
             ?? throw new InvalidOperationException($"Source square ({from.X}, {from.Y}) is empty.");
+
+        if (promotion is not (null or PieceKind.Queen or PieceKind.Rook or PieceKind.Bishop or PieceKind.Knight))
+        {
+            throw new ArgumentOutOfRangeException(nameof(promotion), promotion, "昇格先にできない駒です。");
+        }
 
         PieceKind promoteTo = promotion ?? PieceKind.Queen;
         ChessMove move = LegalMoves(from)
