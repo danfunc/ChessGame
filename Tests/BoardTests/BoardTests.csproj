@@ -21,6 +21,7 @@
     <Compile Include="../../GameManagement/Display.cs" />
     <Compile Include="../../GameManagement/Judge.cs" />
     <Compile Include="../../GameManagement/GameStatus.cs" />
+    <Compile Include="../../GameManagement/Turn.cs" />
   </ItemGroup>
 
 </Project>
