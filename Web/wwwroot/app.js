@@ -19,28 +19,50 @@
   };
 
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
-  const POLL_INTERVAL_MS = 2000;
+  const GAME_POLL_INTERVAL_MS = 2000;
+  const LOBBY_POLL_INTERVAL_MS = 3000;
+  const ELAPSED_TIMER_INTERVAL_MS = 1000;
   const LAST_GAME_KEY = "chessgame:lastGameId";
+  const PLAYER_NAME_KEY = "chessgame:playerName";
+  const EMPTY_LOBBY_MESSAGE = "現在、対局待ちはありません。「すぐ対戦」を押すと対戦相手を待つことができます。";
 
+  const headerSubtitleEl = document.getElementById("header-subtitle");
+  const errorBannerEl = document.getElementById("error-banner");
+
+  const lobbyViewEl = document.getElementById("lobby-view");
+  const resumeGameBannerEl = document.getElementById("resume-game-banner");
+  const resumeGameTextEl = document.getElementById("resume-game-text");
+  const resumeGameBtn = document.getElementById("resume-game-btn");
+  const playerNameInputEl = document.getElementById("player-name-input");
+  const quickMatchBtn = document.getElementById("quick-match-btn");
+  const inviteFriendBtn = document.getElementById("invite-friend-btn");
+  const opponentSelectEl = document.getElementById("opponent-select");
+  const lobbyCountEl = document.getElementById("lobby-count");
+  const lobbyListEl = document.getElementById("lobby-list");
+
+  const gameViewEl = document.getElementById("game-view");
   const boardEl = document.getElementById("chess-board");
   const rankLabelsEl = document.getElementById("rank-labels");
   const fileLabelsEl = document.getElementById("file-labels");
   const turnEl = document.getElementById("turn-indicator");
   const seatEl = document.getElementById("seat-indicator");
   const opponentBadgeEl = document.getElementById("opponent-badge");
-  const opponentSelectEl = document.getElementById("opponent-select");
+  const opponentNameEl = document.getElementById("opponent-name");
+  const backToLobbyBtn = document.getElementById("back-to-lobby-btn");
+  const resignBtn = document.getElementById("resign-btn");
   const waitingPanelEl = document.getElementById("waiting-panel");
+  const waitingTitleEl = document.getElementById("waiting-title");
+  const waitingElapsedEl = document.getElementById("waiting-elapsed");
   const inviteBoxEl = document.getElementById("invite-box");
   const inviteInputEl = document.getElementById("invite-link-input");
   const copyInviteBtn = document.getElementById("copy-invite-btn");
   const copyFeedbackEl = document.getElementById("copy-feedback");
+  const cancelWaitingBtn = document.getElementById("cancel-waiting-btn");
   const winnerBannerEl = document.getElementById("winner-banner");
-  const errorBannerEl = document.getElementById("error-banner");
   const gameIdEl = document.getElementById("game-id");
   const selectionInfoEl = document.getElementById("selection-info");
-  const resignBtn = document.getElementById("resign-btn");
-  const newGameBtn = document.getElementById("new-game-btn");
 
+  let currentView = "lobby";
   let gameState = null;
   let seatToken = null;
   let inviteCode = null;
@@ -48,11 +70,40 @@
   let busy = false;
   let stateEpoch = 0;
   let mutationVersion = 0;
-  let pollTimerId = null;
+  let gamePollTimerId = null;
+  let lobbyPollTimerId = null;
+  let elapsedTimerId = null;
   let lastPerspectiveFlipped = null;
+  let lobbyGames = [];
+  let resumeGameInfo = null;
 
   function seatStorageKey(gameId) {
     return `chessgame:seat:${gameId}`;
+  }
+
+  function savePlayerName(value) {
+    try {
+      const trimmed = (value ?? "").trim();
+      if (trimmed) {
+        localStorage.setItem(PLAYER_NAME_KEY, trimmed);
+      } else {
+        localStorage.removeItem(PLAYER_NAME_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function loadPlayerName() {
+    try {
+      return localStorage.getItem(PLAYER_NAME_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  }
+
+  function currentPlayerName() {
+    return (playerNameInputEl.value ?? "").trim();
   }
 
   function saveSeatToStorage(gameId, token, color, invite) {
@@ -98,6 +149,16 @@
     }
   }
 
+  function clearLastGameKey(expectedGameId) {
+    try {
+      if (!expectedGameId || localStorage.getItem(LAST_GAME_KEY) === expectedGameId) {
+        localStorage.removeItem(LAST_GAME_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   function colorLabel(color) {
     return color === "White" ? "白 (White)" : "黒 (Black)";
   }
@@ -113,6 +174,61 @@
       default:
         return opponent ?? "-";
     }
+  }
+
+  function formatOpponentName(state) {
+    if (!state) {
+      return "-";
+    }
+
+    const seatColor = state.yourColor ?? null;
+    if (seatColor === "White") {
+      if (state.blackJoined && state.blackName) {
+        return state.blackName;
+      }
+      if (state.opponent === "random") {
+        return "AI (ランダム)";
+      }
+      if (state.opponent === "db") {
+        return "AI (DB統計)";
+      }
+      return "相手待ち";
+    }
+
+    if (seatColor === "Black") {
+      return state.whiteName || "ゲスト";
+    }
+
+    const white = state.whiteName || "ゲスト";
+    const black = state.blackJoined ? (state.blackName || "ゲスト") : "相手待ち";
+    return `${white} vs ${black}`;
+  }
+
+  function formatElapsedAgo(seconds) {
+    const safeSec = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+    if (safeSec < 60) {
+      return `${safeSec}秒前`;
+    }
+    const minutes = Math.floor(safeSec / 60);
+    if (minutes < 60) {
+      return `${minutes}分前`;
+    }
+    const hours = Math.floor(minutes / 60);
+    return `${hours}時間前`;
+  }
+
+  function formatWaitingElapsed(createdAtIso) {
+    const createdMs = Date.parse(createdAtIso ?? "");
+    if (!Number.isFinite(createdMs)) {
+      return "0秒";
+    }
+    const sec = Math.max(0, Math.floor((Date.now() - createdMs) / 1000));
+    if (sec < 60) {
+      return `${sec}秒`;
+    }
+    const minutes = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    return `${minutes}分${remSec}秒`;
   }
 
   function squareNotation(x, y) {
@@ -150,6 +266,129 @@
     return mySeatColor() === "Black";
   }
 
+  function stopGamePolling() {
+    if (gamePollTimerId !== null) {
+      clearTimeout(gamePollTimerId);
+      gamePollTimerId = null;
+    }
+  }
+
+  function stopLobbyPolling() {
+    if (lobbyPollTimerId !== null) {
+      clearTimeout(lobbyPollTimerId);
+      lobbyPollTimerId = null;
+    }
+  }
+
+  function stopElapsedTimer() {
+    if (elapsedTimerId !== null) {
+      clearInterval(elapsedTimerId);
+      elapsedTimerId = null;
+    }
+  }
+
+  function stopAllTimers() {
+    stopGamePolling();
+    stopLobbyPolling();
+    stopElapsedTimer();
+  }
+
+  function updateBusyControls() {
+    quickMatchBtn.disabled = busy;
+    inviteFriendBtn.disabled = busy;
+    opponentSelectEl.disabled = busy;
+    resumeGameBtn.disabled = busy;
+    backToLobbyBtn.disabled = busy;
+    cancelWaitingBtn.disabled = busy;
+    copyInviteBtn.disabled = busy;
+
+    const joinButtons = lobbyListEl.querySelectorAll("button.lobby-join-btn");
+    for (const btn of joinButtons) {
+      btn.disabled = busy;
+    }
+
+    const seatColor = mySeatColor();
+    resignBtn.disabled = !seatColor || !gameState || gameState.isGameOver || busy;
+  }
+
+  function setView(view) {
+    currentView = view;
+    if (view === "lobby") {
+      lobbyViewEl.hidden = false;
+      gameViewEl.hidden = true;
+      headerSubtitleEl.textContent = "ロビーから対戦相手を見つけるか、AIと対戦してください";
+      stopGamePolling();
+      stopElapsedTimer();
+    } else {
+      lobbyViewEl.hidden = true;
+      gameViewEl.hidden = false;
+      headerSubtitleEl.textContent = "駒をクリックしてから移動先をクリックして指してください";
+      stopLobbyPolling();
+    }
+  }
+
+  function renderResumeBanner() {
+    if (!resumeGameInfo || currentView !== "lobby") {
+      resumeGameBannerEl.hidden = true;
+      resumeGameTextEl.textContent = "";
+      return;
+    }
+
+    if (resumeGameInfo.status === "WaitingForOpponent") {
+      resumeGameTextEl.textContent = resumeGameInfo.isPublic
+        ? "公開の対局待ちがあります。"
+        : "招待リンクの対局待ちがあります。";
+    } else {
+      resumeGameTextEl.textContent = `進行中の対局があります（相手: ${resumeGameInfo.opponentName}）`;
+    }
+    resumeGameBannerEl.hidden = false;
+  }
+
+  function renderLobby() {
+    renderResumeBanner();
+    const games = Array.isArray(lobbyGames) ? lobbyGames : [];
+    lobbyCountEl.textContent = String(games.length);
+    lobbyListEl.innerHTML = "";
+
+    if (games.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "lobby-empty";
+      empty.textContent = EMPTY_LOBBY_MESSAGE;
+      lobbyListEl.appendChild(empty);
+      return;
+    }
+
+    for (const item of games) {
+      const row = document.createElement("div");
+      row.className = "lobby-item";
+
+      const info = document.createElement("div");
+      info.className = "lobby-item-info";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "lobby-item-name";
+      nameEl.textContent = item.whiteName || "ゲスト";
+
+      const waitEl = document.createElement("span");
+      waitEl.className = "lobby-item-wait";
+      waitEl.textContent = formatElapsedAgo(item.waitingSeconds);
+
+      info.appendChild(nameEl);
+      info.appendChild(waitEl);
+
+      const joinBtn = document.createElement("button");
+      joinBtn.type = "button";
+      joinBtn.className = "btn btn-primary lobby-join-btn";
+      joinBtn.textContent = "参加";
+      joinBtn.disabled = busy;
+      joinBtn.addEventListener("click", () => joinLobbyGame(item.gameId));
+
+      row.appendChild(info);
+      row.appendChild(joinBtn);
+      lobbyListEl.appendChild(row);
+    }
+  }
+
   function renderAxisLabels(flipped) {
     if (lastPerspectiveFlipped === flipped) {
       return;
@@ -173,7 +412,36 @@
     }
   }
 
-  function render() {
+  function syncElapsedTimer() {
+    const shouldRun =
+      currentView === "game" &&
+      gameState !== null &&
+      gameState.status === "WaitingForOpponent" &&
+      Boolean(gameState.isPublic);
+
+    if (!shouldRun) {
+      stopElapsedTimer();
+      return;
+    }
+
+    waitingElapsedEl.textContent = `経過: ${formatWaitingElapsed(gameState.createdAt)}`;
+    if (elapsedTimerId === null) {
+      elapsedTimerId = setInterval(() => {
+        if (
+          currentView !== "game" ||
+          !gameState ||
+          gameState.status !== "WaitingForOpponent" ||
+          !gameState.isPublic
+        ) {
+          stopElapsedTimer();
+          return;
+        }
+        waitingElapsedEl.textContent = `経過: ${formatWaitingElapsed(gameState.createdAt)}`;
+      }, ELAPSED_TIMER_INTERVAL_MS);
+    }
+  }
+
+  function renderGame() {
     const flipped = isBoardFlipped();
     renderAxisLabels(flipped);
 
@@ -184,16 +452,20 @@
       seatEl.textContent = "-";
       seatEl.className = "seat-value";
       opponentBadgeEl.textContent = "-";
+      opponentNameEl.textContent = "-";
       waitingPanelEl.hidden = true;
+      waitingElapsedEl.hidden = true;
+      inviteBoxEl.hidden = true;
       winnerBannerEl.hidden = true;
-      resignBtn.disabled = true;
       selectionInfoEl.textContent = "選択中: なし";
       boardEl.innerHTML = "";
+      stopElapsedTimer();
       return;
     }
 
     gameIdEl.textContent = gameState.gameId;
     opponentBadgeEl.textContent = opponentLabel(gameState.opponent);
+    opponentNameEl.textContent = formatOpponentName(gameState);
 
     const seatColor = mySeatColor();
     seatEl.className = "seat-value";
@@ -215,23 +487,36 @@
       turnEl.className = `turn-value ${gameState.currentTurn.toLowerCase()}`;
     }
 
-    const canResign = Boolean(seatColor && !gameState.isGameOver && !busy);
-    resignBtn.disabled = !canResign;
-
     if (gameState.status === "WaitingForOpponent") {
       waitingPanelEl.hidden = false;
-      if (inviteCode && !gameState.blackJoined) {
-        inviteBoxEl.hidden = false;
-        inviteInputEl.value = buildInviteUrl(gameState.gameId, inviteCode);
-      } else {
+      if (gameState.isPublic) {
+        waitingTitleEl.textContent = "相手を探しています...";
+        waitingElapsedEl.hidden = false;
         inviteBoxEl.hidden = true;
         inviteInputEl.value = "";
+        copyFeedbackEl.textContent = "";
+      } else {
+        waitingTitleEl.textContent = "相手の参加を待っています...";
+        waitingElapsedEl.hidden = true;
+        waitingElapsedEl.textContent = "";
+        if (inviteCode && !gameState.blackJoined) {
+          inviteBoxEl.hidden = false;
+          inviteInputEl.value = buildInviteUrl(gameState.gameId, inviteCode);
+        } else {
+          inviteBoxEl.hidden = true;
+          inviteInputEl.value = "";
+        }
       }
+      cancelWaitingBtn.hidden = seatColor !== "White";
     } else {
       waitingPanelEl.hidden = true;
+      waitingElapsedEl.hidden = true;
+      waitingElapsedEl.textContent = "";
       inviteBoxEl.hidden = true;
       copyFeedbackEl.textContent = "";
     }
+
+    syncElapsedTimer();
 
     if (gameState.isGameOver) {
       if (gameState.isDraw) {
@@ -295,6 +580,15 @@
     }
   }
 
+  function render() {
+    if (currentView === "lobby") {
+      renderLobby();
+    } else {
+      renderGame();
+    }
+    updateBusyControls();
+  }
+
   function stateSignature(state) {
     if (!state) {
       return "";
@@ -308,34 +602,89 @@
       state.isGameOver,
       state.winner ?? "",
       state.isDraw,
-      state.yourColor ?? ""
+      state.yourColor ?? "",
+      state.whiteName ?? "",
+      state.blackName ?? "",
+      state.isPublic ? "1" : "0"
     ].join("|");
   }
 
-  function stopPolling() {
-    if (pollTimerId !== null) {
-      clearTimeout(pollTimerId);
-      pollTimerId = null;
-    }
-  }
-
-  function schedulePolling() {
-    stopPolling();
-    if (!gameState || gameState.isGameOver || gameState.opponent !== "human") {
+  function scheduleGamePolling() {
+    stopGamePolling();
+    if (
+      currentView !== "game" ||
+      !gameState ||
+      gameState.isGameOver ||
+      gameState.opponent !== "human"
+    ) {
       return;
     }
 
     const scheduledEpoch = stateEpoch;
-    pollTimerId = setTimeout(async () => {
+    gamePollTimerId = setTimeout(async () => {
       const shouldContinue = await pollGameState(scheduledEpoch);
-      if (shouldContinue && scheduledEpoch === stateEpoch) {
-        schedulePolling();
+      if (shouldContinue && scheduledEpoch === stateEpoch && currentView === "game") {
+        scheduleGamePolling();
       }
-    }, POLL_INTERVAL_MS);
+    }, GAME_POLL_INTERVAL_MS);
+  }
+
+  function scheduleLobbyPolling() {
+    stopLobbyPolling();
+    if (currentView !== "lobby") {
+      return;
+    }
+
+    const scheduledEpoch = stateEpoch;
+    lobbyPollTimerId = setTimeout(async () => {
+      await fetchLobbyGames(scheduledEpoch);
+      if (scheduledEpoch === stateEpoch && currentView === "lobby") {
+        scheduleLobbyPolling();
+      }
+    }, LOBBY_POLL_INTERVAL_MS);
+  }
+
+  async function fetchLobbyGames(expectedEpoch) {
+    if (expectedEpoch !== stateEpoch || currentView !== "lobby") {
+      return;
+    }
+
+    const startedMutation = mutationVersion;
+    try {
+      const res = await fetch("/api/lobby");
+      if (expectedEpoch !== stateEpoch || currentView !== "lobby") {
+        return;
+      }
+      if (startedMutation !== mutationVersion) {
+        return;
+      }
+      if (!res.ok) {
+        return;
+      }
+
+      const data = await res.json();
+      if (expectedEpoch !== stateEpoch || currentView !== "lobby") {
+        return;
+      }
+      if (startedMutation !== mutationVersion) {
+        return;
+      }
+
+      lobbyGames = Array.isArray(data) ? data : [];
+      renderLobby();
+      updateBusyControls();
+    } catch {
+      // Transient lobby polling errors are ignored until next tick
+    }
   }
 
   async function pollGameState(expectedEpoch) {
-    if (expectedEpoch !== stateEpoch || !gameState || gameState.isGameOver) {
+    if (
+      expectedEpoch !== stateEpoch ||
+      currentView !== "game" ||
+      !gameState ||
+      gameState.isGameOver
+    ) {
       return false;
     }
     if (busy) {
@@ -351,7 +700,7 @@
 
     try {
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, { headers });
-      if (expectedEpoch !== stateEpoch) {
+      if (expectedEpoch !== stateEpoch || currentView !== "game") {
         return false;
       }
       if (startedMutation !== mutationVersion || busy) {
@@ -359,9 +708,12 @@
       }
 
       if (res.status === 404) {
-        stopPolling();
+        stopGamePolling();
         clearSeatStorage(gameId);
-        showError("対局が期限切れまたは破棄されました。");
+        if (resumeGameInfo?.gameId === gameId) {
+          resumeGameInfo = null;
+        }
+        await enterLobby("対局が取り消されたか期限切れになりました。");
         return false;
       }
 
@@ -370,7 +722,7 @@
       }
 
       const nextState = await res.json();
-      if (expectedEpoch !== stateEpoch) {
+      if (expectedEpoch !== stateEpoch || currentView !== "game") {
         return false;
       }
       if (startedMutation !== mutationVersion || busy) {
@@ -406,18 +758,54 @@
 
       render();
       if (gameState.isGameOver) {
-        stopPolling();
+        stopGamePolling();
         return false;
       }
       return true;
     } catch {
-      // Transient polling errors are ignored silently until next tick
-      return expectedEpoch === stateEpoch && Boolean(gameState) && !gameState.isGameOver;
+      return (
+        expectedEpoch === stateEpoch &&
+        currentView === "game" &&
+        Boolean(gameState) &&
+        !gameState.isGameOver
+      );
     }
   }
 
+  async function enterLobby(errorMessage = "") {
+    stateEpoch++;
+    mutationVersion++;
+    stopAllTimers();
+    gameState = null;
+    seatToken = null;
+    inviteCode = null;
+    selectedSquare = null;
+    updateUrlGameParam(null);
+    setView("lobby");
+    showError(errorMessage);
+    render();
+    const epoch = stateEpoch;
+    await fetchLobbyGames(epoch);
+    if (epoch === stateEpoch && currentView === "lobby") {
+      scheduleLobbyPolling();
+    }
+  }
+
+  function enterGame(data, token, code) {
+    gameState = data;
+    seatToken = token ?? null;
+    inviteCode = code ?? null;
+    selectedSquare = null;
+    resumeGameInfo = null;
+    if (seatToken) {
+      saveSeatToStorage(data.gameId, seatToken, data.yourColor, inviteCode);
+    }
+    updateUrlGameParam(data.gameId);
+    setView("game");
+  }
+
   async function onSquareClick(x, y) {
-    if (!gameState || busy || gameState.isGameOver) {
+    if (!gameState || busy || gameState.isGameOver || currentView !== "game") {
       return;
     }
 
@@ -471,62 +859,209 @@
     await sendMove(selectedSquare.x, selectedSquare.y, x, y);
   }
 
-  async function createNewGame() {
+  function confirmReplaceResumeGame() {
+    if (!resumeGameInfo) {
+      return true;
+    }
+    return window.confirm("元の対局に戻れなくなります。新しい対局を始めますか？");
+  }
+
+  async function quickMatch() {
+    if (busy || !confirmReplaceResumeGame()) {
+      return;
+    }
+
+    const playerName = currentPlayerName();
+    savePlayerName(playerName);
+
     stateEpoch++;
     mutationVersion++;
-    stopPolling();
+    stopAllTimers();
     busy = true;
-    selectedSquare = null;
-    seatToken = null;
-    inviteCode = null;
+    showError("");
+    updateBusyControls();
+
+    const opEpoch = stateEpoch;
+    try {
+      const res = await fetch("/api/matchmaking/quick", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playerName })
+      });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      if (!res.ok) {
+        showError(data.error ?? "クイックマッチの開始に失敗しました。");
+        return;
+      }
+
+      enterGame(data, data.seatToken ?? null, null);
+    } catch {
+      if (opEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
+    } finally {
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (currentView === "game") {
+          scheduleGamePolling();
+        } else if (currentView === "lobby") {
+          scheduleLobbyPolling();
+        }
+      }
+    }
+  }
+
+  async function createGameWithOpponent(opponent) {
+    if (busy || !confirmReplaceResumeGame()) {
+      return;
+    }
+
+    const playerName = currentPlayerName();
+    savePlayerName(playerName);
+
+    stateEpoch++;
+    mutationVersion++;
+    stopAllTimers();
+    busy = true;
     copyFeedbackEl.textContent = "";
     showError("");
-    render();
+    updateBusyControls();
 
-    const opponent = opponentSelectEl.value || "human";
-
+    const opEpoch = stateEpoch;
     try {
       const res = await fetch("/api/games", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ opponent })
+        body: JSON.stringify({ opponent, playerName })
       });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       if (!res.ok) {
         showError(data.error ?? "新規ゲームの作成に失敗しました。");
         return;
       }
 
-      gameState = data;
-      seatToken = data.seatToken ?? null;
-      inviteCode = data.inviteCode ?? null;
-      saveSeatToStorage(data.gameId, seatToken, data.yourColor, inviteCode);
-      updateUrlGameParam(data.gameId);
+      enterGame(data, data.seatToken ?? null, data.inviteCode ?? null);
     } catch {
-      showError("サーバーとの通信に失敗しました。");
+      if (opEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
     } finally {
-      busy = false;
-      render();
-      schedulePolling();
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (currentView === "game") {
+          scheduleGamePolling();
+        } else if (currentView === "lobby") {
+          scheduleLobbyPolling();
+        }
+      }
+    }
+  }
+
+  async function joinLobbyGame(gameId) {
+    if (busy || !confirmReplaceResumeGame()) {
+      return;
+    }
+
+    const playerName = currentPlayerName();
+    savePlayerName(playerName);
+
+    stateEpoch++;
+    mutationVersion++;
+    stopAllTimers();
+    busy = true;
+    showError("");
+    updateBusyControls();
+
+    const opEpoch = stateEpoch;
+    let shouldRefreshLobby = false;
+
+    try {
+      const res = await fetch(`/api/lobby/${encodeURIComponent(gameId)}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playerName })
+      });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      if (res.ok) {
+        enterGame(data, data.seatToken ?? null, null);
+        return;
+      }
+
+      showError(data.error ?? "対局への参加に失敗しました。");
+      if (res.status === 409 || res.status === 404) {
+        shouldRefreshLobby = true;
+      }
+    } catch {
+      if (opEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
+    } finally {
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (currentView === "game") {
+          scheduleGamePolling();
+        } else if (shouldRefreshLobby) {
+          await fetchLobbyGames(opEpoch);
+          if (opEpoch === stateEpoch && currentView === "lobby") {
+            scheduleLobbyPolling();
+          }
+        } else if (currentView === "lobby") {
+          scheduleLobbyPolling();
+        }
+      }
     }
   }
 
   async function joinExistingGame(gameId, code) {
     stateEpoch++;
     mutationVersion++;
-    stopPolling();
+    stopAllTimers();
     busy = true;
     selectedSquare = null;
     inviteCode = null;
     showError("");
+    setView("game");
+    render();
 
+    const opEpoch = stateEpoch;
     const existingStored = loadSeatFromStorage(gameId);
+    const playerName = currentPlayerName();
 
     try {
       updateUrlGameParam(gameId);
 
       if (existingStored?.seatToken) {
-        const restored = await fetchGameById(gameId, existingStored.seatToken);
+        const restored = await fetchGameById(gameId, existingStored.seatToken, false, opEpoch);
+        if (opEpoch !== stateEpoch) {
+          return;
+        }
         if (!restored) {
           return;
         }
@@ -539,30 +1074,46 @@
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}/join`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inviteCode: code })
+        body: JSON.stringify({ inviteCode: code, playerName })
       });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
 
       if (res.ok) {
-        gameState = data;
-        seatToken = data.seatToken ?? null;
-        saveSeatToStorage(data.gameId, seatToken, data.yourColor, null);
+        enterGame(data, data.seatToken ?? null, null);
         return;
       }
 
       showError(data.error ?? "対局への参加に失敗しました。");
-      await fetchGameById(gameId, null, true);
+      await fetchGameById(gameId, null, true, opEpoch);
     } catch {
-      updateUrlGameParam(gameId);
-      showError("サーバーとの通信に失敗しました。");
+      if (opEpoch === stateEpoch) {
+        updateUrlGameParam(gameId);
+        showError("サーバーとの通信に失敗しました。");
+      }
     } finally {
-      busy = false;
-      render();
-      schedulePolling();
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (currentView === "game") {
+          scheduleGamePolling();
+        } else if (currentView === "lobby") {
+          await fetchLobbyGames(opEpoch);
+          if (opEpoch === stateEpoch && currentView === "lobby") {
+            scheduleLobbyPolling();
+          }
+        }
+      }
     }
   }
 
-  async function fetchGameById(gameId, token, preserveError = false) {
+  async function fetchGameById(gameId, token, preserveError = false, expectedEpoch = stateEpoch) {
     const headers = {};
     if (token) {
       headers["X-Seat-Token"] = token;
@@ -570,16 +1121,29 @@
 
     try {
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, { headers });
+      if (expectedEpoch !== stateEpoch) {
+        return false;
+      }
+
       if (res.status === 404) {
         clearSeatStorage(gameId);
+        if (resumeGameInfo?.gameId === gameId) {
+          resumeGameInfo = null;
+        }
         gameState = null;
         seatToken = null;
         inviteCode = null;
-        showError("指定された対局が見つからないか期限切れです。新規ゲームを開始してください。");
+        updateUrlGameParam(null);
+        setView("lobby");
+        showError("指定された対局が見つからないか期限切れです。");
         return false;
       }
 
       const data = await res.json();
+      if (expectedEpoch !== stateEpoch) {
+        return false;
+      }
+
       if (!res.ok) {
         showError(data.error ?? "対局の取得に失敗しました。");
         return false;
@@ -596,16 +1160,196 @@
         inviteCode = null;
       }
 
-      if (opponentSelectEl && data.opponent) {
-        opponentSelectEl.value = data.opponent;
-      }
       if (!preserveError) {
         showError("");
       }
       return true;
     } catch {
-      showError("サーバーとの通信に失敗しました。");
+      if (expectedEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
       return false;
+    }
+  }
+
+  async function onBackToLobbyClick() {
+    if (busy) {
+      return;
+    }
+
+    if (gameState) {
+      const seatColor = mySeatColor();
+      if (seatColor && gameState.status === "InProgress") {
+        const ok = window.confirm(
+          "ロビーに戻りますか？（対局は投了扱いにならず、あとから戻ることができます）"
+        );
+        if (!ok) {
+          return;
+        }
+        resumeGameInfo = {
+          gameId: gameState.gameId,
+          seatToken,
+          yourColor: seatColor,
+          opponentName: formatOpponentName(gameState),
+          status: gameState.status,
+          isPublic: Boolean(gameState.isPublic)
+        };
+      } else if (seatColor && gameState.status === "WaitingForOpponent") {
+        if (gameState.isPublic) {
+          const ok = window.confirm("対戦相手の募集を取り消してロビーに戻りますか？");
+          if (!ok) {
+            return;
+          }
+          await cancelWaitingGame();
+          return;
+        }
+        const ok = window.confirm(
+          "ロビーに戻りますか？（待ちをやめる場合は「キャンセル」を使ってください）"
+        );
+        if (!ok) {
+          return;
+        }
+        resumeGameInfo = {
+          gameId: gameState.gameId,
+          seatToken,
+          yourColor: seatColor,
+          opponentName: formatOpponentName(gameState),
+          status: gameState.status,
+          isPublic: Boolean(gameState.isPublic)
+        };
+      } else {
+        if (gameState.isGameOver) {
+          clearLastGameKey(gameState.gameId);
+        }
+        resumeGameInfo = null;
+      }
+    }
+
+    await enterLobby("");
+  }
+
+  async function onResumeGameClick() {
+    if (busy || !resumeGameInfo?.gameId) {
+      return;
+    }
+
+    const info = resumeGameInfo;
+    stateEpoch++;
+    mutationVersion++;
+    stopAllTimers();
+    busy = true;
+    showError("");
+    updateBusyControls();
+
+    const opEpoch = stateEpoch;
+    try {
+      const ok = await fetchGameById(info.gameId, info.seatToken, false, opEpoch);
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      if (ok && gameState) {
+        resumeGameInfo = null;
+        updateUrlGameParam(gameState.gameId);
+        setView("game");
+      }
+    } finally {
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (currentView === "game") {
+          scheduleGamePolling();
+        } else if (currentView === "lobby") {
+          await fetchLobbyGames(opEpoch);
+          if (opEpoch === stateEpoch && currentView === "lobby") {
+            scheduleLobbyPolling();
+          }
+        }
+      }
+    }
+  }
+
+  async function cancelWaitingGame() {
+    if (!gameState || busy || !seatToken || gameState.status !== "WaitingForOpponent") {
+      return;
+    }
+
+    const gameId = gameState.gameId;
+    const token = seatToken;
+    stateEpoch++;
+    mutationVersion++;
+    stopAllTimers();
+    busy = true;
+    showError("");
+    updateBusyControls();
+
+    const opEpoch = stateEpoch;
+    let shouldEnterLobby = false;
+    let lobbyErrorMessage = "";
+
+    try {
+      const res = await fetch(`/api/games/${encodeURIComponent(gameId)}/cancel`, {
+        method: "POST",
+        headers: { "X-Seat-Token": token }
+      });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      if (res.ok) {
+        clearSeatStorage(gameId);
+        if (resumeGameInfo?.gameId === gameId) {
+          resumeGameInfo = null;
+        }
+        shouldEnterLobby = true;
+        return;
+      }
+
+      let message = "";
+      try {
+        const errData = await res.json();
+        message = errData?.error ?? "";
+      } catch {
+        message = "";
+      }
+
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
+      if (res.status === 409) {
+        showError(message || "すでに対局が開始されているため取り消せませんでした。");
+        await fetchGameById(gameId, token, true, opEpoch);
+        return;
+      }
+
+      if (res.status === 404) {
+        clearSeatStorage(gameId);
+        if (resumeGameInfo?.gameId === gameId) {
+          resumeGameInfo = null;
+        }
+        lobbyErrorMessage = message || "指定された対局が見つからないか取り消されています。";
+        shouldEnterLobby = true;
+        return;
+      }
+
+      showError(message || "対局の取り消しに失敗しました。");
+    } catch {
+      if (opEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
+    } finally {
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        if (shouldEnterLobby) {
+          await enterLobby(lobbyErrorMessage);
+        } else {
+          render();
+          if (currentView === "game") {
+            scheduleGamePolling();
+          }
+        }
+      }
     }
   }
 
@@ -614,6 +1358,7 @@
     busy = true;
     render();
 
+    const opEpoch = stateEpoch;
     const headers = { "Content-Type": "application/json" };
     if (seatToken) {
       headers["X-Seat-Token"] = seatToken;
@@ -625,7 +1370,15 @@
         headers,
         body: JSON.stringify({ fromX, fromY, toX, toY })
       });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       if (!res.ok) {
         selectedSquare = null;
         showError(data.error ?? "その移動はできません。");
@@ -635,13 +1388,17 @@
       showError("");
       gameState = data;
     } catch {
-      selectedSquare = null;
-      showError("サーバーとの通信に失敗しました。");
+      if (opEpoch === stateEpoch) {
+        selectedSquare = null;
+        showError("サーバーとの通信に失敗しました。");
+      }
     } finally {
-      busy = false;
-      render();
-      if (gameState?.isGameOver) {
-        stopPolling();
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (gameState?.isGameOver) {
+          stopGamePolling();
+        }
       }
     }
   }
@@ -657,24 +1414,37 @@
     showError("");
     render();
 
+    const opEpoch = stateEpoch;
     try {
       const res = await fetch(`/api/games/${encodeURIComponent(gameState.gameId)}/resign`, {
         method: "POST",
         headers: { "X-Seat-Token": seatToken }
       });
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       const data = await res.json();
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
+
       if (!res.ok) {
         showError(data.error ?? "投了処理に失敗しました。");
         return;
       }
       gameState = data;
     } catch {
-      showError("サーバーとの通信に失敗しました。");
+      if (opEpoch === stateEpoch) {
+        showError("サーバーとの通信に失敗しました。");
+      }
     } finally {
-      busy = false;
-      render();
-      if (gameState?.isGameOver) {
-        stopPolling();
+      if (opEpoch === stateEpoch) {
+        busy = false;
+        render();
+        if (gameState?.isGameOver) {
+          stopGamePolling();
+        }
       }
     }
   }
@@ -715,6 +1485,7 @@
 
   async function initializeApp() {
     renderAxisLabels(false);
+    playerNameInputEl.value = loadPlayerName();
 
     const params = new URLSearchParams(window.location.search);
     const urlGameId = params.get("game");
@@ -728,12 +1499,27 @@
     if (urlGameId) {
       stateEpoch++;
       busy = true;
+      setView("game");
       render();
+      const opEpoch = stateEpoch;
       const stored = loadSeatFromStorage(urlGameId);
-      await fetchGameById(urlGameId, stored?.seatToken ?? null);
+      const ok = await fetchGameById(urlGameId, stored?.seatToken ?? null, false, opEpoch);
+      if (opEpoch !== stateEpoch) {
+        return;
+      }
       busy = false;
-      render();
-      schedulePolling();
+      if (ok && gameState) {
+        setView("game");
+        render();
+        scheduleGamePolling();
+      } else {
+        setView("lobby");
+        render();
+        await fetchLobbyGames(opEpoch);
+        if (opEpoch === stateEpoch && currentView === "lobby") {
+          scheduleLobbyPolling();
+        }
+      }
       return;
     }
 
@@ -748,24 +1534,45 @@
       const stored = loadSeatFromStorage(lastGameId);
       if (stored?.seatToken) {
         stateEpoch++;
-        busy = true;
-        render();
-        const restored = await fetchGameById(lastGameId, stored.seatToken);
-        busy = false;
-        if (restored && gameState && !gameState.isGameOver) {
-          updateUrlGameParam(gameState.gameId);
-          render();
-          schedulePolling();
+        const opEpoch = stateEpoch;
+        const ok = await fetchGameById(lastGameId, stored.seatToken, false, opEpoch);
+        if (opEpoch !== stateEpoch) {
           return;
         }
+        if (ok && gameState && gameState.yourColor && !gameState.isGameOver) {
+          updateUrlGameParam(gameState.gameId);
+          setView("game");
+          render();
+          scheduleGamePolling();
+          return;
+        }
+        clearLastGameKey(lastGameId);
+        gameState = null;
+        seatToken = null;
+        inviteCode = null;
+      } else {
+        clearLastGameKey(lastGameId);
       }
     }
 
-    await createNewGame();
+    await enterLobby("");
   }
 
+  playerNameInputEl.addEventListener("input", () => savePlayerName(playerNameInputEl.value));
+  playerNameInputEl.addEventListener("change", () => savePlayerName(playerNameInputEl.value));
+  quickMatchBtn.addEventListener("click", quickMatch);
+  inviteFriendBtn.addEventListener("click", () => createGameWithOpponent("human"));
+  opponentSelectEl.addEventListener("change", () => {
+    const selected = opponentSelectEl.value;
+    if (selected === "random" || selected === "db") {
+      opponentSelectEl.value = "";
+      createGameWithOpponent(selected);
+    }
+  });
+  resumeGameBtn.addEventListener("click", onResumeGameClick);
+  backToLobbyBtn.addEventListener("click", onBackToLobbyClick);
+  cancelWaitingBtn.addEventListener("click", cancelWaitingGame);
   resignBtn.addEventListener("click", resignGame);
-  newGameBtn.addEventListener("click", createNewGame);
   copyInviteBtn.addEventListener("click", copyInviteLink);
 
   initializeApp();

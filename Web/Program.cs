@@ -71,8 +71,65 @@ public static class ChessGameWebApp
                 return Results.BadRequest(new ErrorResponse("opponent は human, random, db のいずれかを指定してください。"));
             }
 
-            CreateGameResponse game = manager.CreateGame(opponent);
+            CreateGameResponse game = manager.CreateGame(opponent, request?.PlayerName);
             return Results.Created($"/api/games/{game.GameId}", game);
+        });
+
+        app.MapPost("/api/matchmaking/quick", async (HttpRequest httpRequest, GameManager manager) =>
+        {
+            QuickMatchRequest? request = null;
+            if (httpRequest.ContentLength is > 0 || httpRequest.HasJsonContentType())
+            {
+                try
+                {
+                    if (httpRequest.ContentLength != 0)
+                    {
+                        request = await httpRequest.ReadFromJsonAsync<QuickMatchRequest>(httpRequest.HttpContext.RequestAborted);
+                    }
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest(new ErrorResponse("クイックマッチリクエストの JSON が不正です。"));
+                }
+            }
+
+            QuickMatchResponse response = manager.QuickMatch(request?.PlayerName);
+            return Results.Ok(response);
+        });
+
+        app.MapGet("/api/lobby", (GameManager manager) =>
+        {
+            IReadOnlyList<LobbyGameDto> lobbyGames = manager.GetLobbyGames();
+            return Results.Ok(lobbyGames);
+        });
+
+        app.MapPost("/api/lobby/{id}/join", async (string id, HttpRequest httpRequest, GameManager manager) =>
+        {
+            JoinLobbyRequest? request = null;
+            if (httpRequest.ContentLength is > 0 || httpRequest.HasJsonContentType())
+            {
+                try
+                {
+                    if (httpRequest.ContentLength != 0)
+                    {
+                        request = await httpRequest.ReadFromJsonAsync<JoinLobbyRequest>(httpRequest.HttpContext.RequestAborted);
+                    }
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest(new ErrorResponse("ロビー参加リクエストの JSON が不正です。"));
+                }
+            }
+
+            JoinResult result = manager.JoinLobbyGame(id, request?.PlayerName);
+            if (!result.Succeeded)
+            {
+                return Results.Json(
+                    new ErrorResponse(result.ErrorMessage ?? "ロビーの対局への参加に失敗しました。"),
+                    statusCode: result.StatusCode);
+            }
+
+            return Results.Ok(result.Response);
         });
 
         app.MapPost("/api/games/{id}/join", async (string id, HttpRequest httpRequest, GameManager manager) =>
@@ -93,11 +150,25 @@ public static class ChessGameWebApp
                 }
             }
 
-            JoinResult result = manager.JoinGame(id, request?.InviteCode);
+            JoinResult result = manager.JoinGame(id, request?.InviteCode, request?.PlayerName);
             if (!result.Succeeded)
             {
                 return Results.Json(
                     new ErrorResponse(result.ErrorMessage ?? "対局への参加に失敗しました。"),
+                    statusCode: result.StatusCode);
+            }
+
+            return Results.Ok(result.Response);
+        });
+
+        app.MapPost("/api/games/{id}/cancel", (string id, HttpRequest httpRequest, GameManager manager) =>
+        {
+            string? seatToken = ReadSeatToken(httpRequest);
+            CancelResult result = manager.CancelGame(id, seatToken);
+            if (!result.Succeeded)
+            {
+                return Results.Json(
+                    new ErrorResponse(result.ErrorMessage ?? "対局の取り消しに失敗しました。"),
                     statusCode: result.StatusCode);
             }
 
