@@ -20,12 +20,23 @@ public interface IBoard
 
     /// <summary>
     /// 移動元から移動先へ駒を移動し、取得した駒 (なければ <c>null</c>) を返す。
-    /// 移動の合法性は再チェックしない。
+    /// 合法手であればキャスリング、アンパッサン、昇格も行う。移動の合法性は再チェックしない。
     /// </summary>
     /// <param name="from">移動元のマス。</param>
     /// <param name="to">移動先のマス。</param>
-    /// <returns>移動先にあった取得駒。空マスの場合は <c>null</c>。</returns>
-    Piece? CommitMove(Square from, Square to);
+    /// <param name="promotion">昇格先。最終段に進むポーンで <c>null</c> ならクイーン。</param>
+    /// <returns>取得した駒。取った駒がない場合は <c>null</c>。</returns>
+    Piece? CommitMove(Square from, Square to, PieceKind? promotion = null);
+
+    /// <summary>
+    /// 指定した色のキングが攻撃されているかを返す。
+    /// </summary>
+    bool IsInCheck(PlayerColor color);
+
+    /// <summary>
+    /// 指定した色に合法手が1つでもあるかを返す。
+    /// </summary>
+    bool HasLegalMove(PlayerColor color);
 
     /// <summary>
     /// 指定されたマスにある駒を返す。

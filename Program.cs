@@ -13,6 +13,10 @@ while (true)
     Display.DisplayBoard(board, turn.CurrentPlayer);
     Console.WriteLine();
     Console.WriteLine($"{turn.CurrentPlayer}のターンです");
+    if (board.IsInCheck(turn.CurrentPlayer))
+    {
+        Console.WriteLine("チェックされています");
+    }
     Console.WriteLine("qを押すと投了をして、ゲーム終了");
 
     InputResult result = inputHandler.ReadInput(turn.CurrentPlayer);
@@ -63,16 +67,18 @@ while (true)
         continue;
     }
     
-    board.CommitMove(from, to);
+    board.CommitMove(from, to, ToPieceKind(move.Promotion));
 
     turn.NextTurn();
 
-    PlayerColor? Winner = Judge.CheckWinner(board);
-    if(Winner != null)
+    GameStatus status = Judge.Evaluate(board, turn.CurrentPlayer);
+    if (status is GameStatus.Checkmate or GameStatus.Stalemate)
     {
         Console.Clear();
-        Display.DisplayBoard(board, Winner.Value);
-        Console.WriteLine($"{Winner}の勝利です");
+        Display.DisplayBoard(board, turn.CurrentPlayer);
+        Console.WriteLine(status == GameStatus.Checkmate
+            ? $"チェックメイト。{Judge.Resign(turn.CurrentPlayer)}の勝利です"
+            : "ステイルメイト。引き分けです");
         Console.WriteLine("Enterキーで終了");
         Console.ReadLine();
         break;
@@ -93,3 +99,12 @@ static Piece CreatePiece(PieceKind kind, PlayerColor color)
         _ => throw new ArgumentException("Unknown piece kind")
     };
 }
+
+static PieceKind? ToPieceKind(char? promotion) => promotion switch
+{
+    'q' => PieceKind.Queen,
+    'r' => PieceKind.Rook,
+    'b' => PieceKind.Bishop,
+    'n' => PieceKind.Knight,
+    _ => null
+};

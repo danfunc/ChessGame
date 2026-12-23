@@ -295,20 +295,140 @@ public class BoardTests
     }
 
     [Fact]
-    public void CommitMove_CapturingKing_ReturnsKingPieceOfOpponentColor()
+    public void CanMove_KingCannotBeCapturedButCheckingPieceCanBe()
     {
         Board board = CreateBoard();
         board.Initialize();
 
-        board.CommitMove(new Square(3, 0), new Square(4, 6));
-        MoveCheck check = board.CanMove(new Square(4, 6), new Square(4, 7), PlayerColor.White);
+        board.CommitMove(new Square(3, 0), new Square(4, 6)); // Qd1xe7+
+
+        Assert.True(board.IsInCheck(PlayerColor.Black));
+        Assert.False(board.CanMove(new Square(4, 6), new Square(4, 7), PlayerColor.White).IsLegal);
+        Assert.True(board.CanMove(new Square(4, 7), new Square(4, 6), PlayerColor.Black).IsLegal);
+        Assert.False(board.CanMove(new Square(0, 6), new Square(0, 5), PlayerColor.Black).IsLegal);
+    }
+
+    [Fact]
+    public void CanMove_PinnedPieceCannotExposeKing()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+
+        board.CommitMove(new Square(4, 1), new Square(4, 3)); // e4
+        board.CommitMove(new Square(3, 6), new Square(3, 5)); // d6
+        board.CommitMove(new Square(1, 7), new Square(2, 5)); // Nc6
+        board.CommitMove(new Square(5, 0), new Square(1, 4)); // Bb5
+
+        Assert.False(board.IsInCheck(PlayerColor.Black));
+        Assert.False(board.CanMove(new Square(2, 5), new Square(4, 4), PlayerColor.Black).IsLegal);
+        Assert.True(board.CanMove(new Square(2, 7), new Square(3, 6), PlayerColor.Black).IsLegal);
+    }
+
+    [Fact]
+    public void CommitMove_Castling_MovesRookToo()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(6, 0), new Square(5, 2)); // Nf3
+        board.CommitMove(new Square(4, 1), new Square(4, 2)); // e3
+        board.CommitMove(new Square(5, 0), new Square(4, 1)); // Be2
+        Piece? rook = board.PieceAt(new Square(7, 0));
+
+        Assert.True(board.CanMove(new Square(4, 0), new Square(6, 0), PlayerColor.White).IsLegal);
+        board.CommitMove(new Square(4, 0), new Square(6, 0));
+
+        Assert.Equal(PieceKind.King, board.KindAt(new Square(6, 0)));
+        Assert.Same(rook, board.PieceAt(new Square(5, 0)));
+        Assert.Equal(5, rook!.X);
+        Assert.Null(board.PieceAt(new Square(7, 0)));
+    }
+
+    [Fact]
+    public void CanMove_CastlingAfterKingMoved_IsIllegal()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(6, 0), new Square(5, 2));
+        board.CommitMove(new Square(4, 1), new Square(4, 2));
+        board.CommitMove(new Square(5, 0), new Square(4, 1));
+        board.CommitMove(new Square(4, 0), new Square(5, 0));
+        board.CommitMove(new Square(5, 0), new Square(4, 0));
+
+        Assert.False(board.CanMove(new Square(4, 0), new Square(6, 0), PlayerColor.White).IsLegal);
+    }
+
+    [Fact]
+    public void CommitMove_EnPassant_RemovesPassedPawnOnlyRightAfterTwoStep()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(4, 1), new Square(4, 3)); // e4
+        board.CommitMove(new Square(0, 6), new Square(0, 5)); // a6
+        board.CommitMove(new Square(4, 3), new Square(4, 4)); // e5
+        board.CommitMove(new Square(3, 6), new Square(3, 4)); // d5
+        Piece? passedPawn = board.PieceAt(new Square(3, 4));
+
+        MoveCheck check = board.CanMove(new Square(4, 4), new Square(3, 5), PlayerColor.White);
         Assert.True(check.IsLegal);
+        Assert.Null(check.Target);
 
-        Piece? captured = board.CommitMove(new Square(4, 6), new Square(4, 7));
+        Piece? captured = board.CommitMove(new Square(4, 4), new Square(3, 5));
 
-        var capturedKing = Assert.IsType<TestPiece>(captured);
-        Assert.Equal(PieceKind.King, capturedKing.Kind);
-        Assert.Equal(PlayerColor.Black, capturedKing.Color);
+        Assert.Same(passedPawn, captured);
+        Assert.Null(board.PieceAt(new Square(3, 4)));
+        Assert.Equal(PieceKind.Pawn, board.KindAt(new Square(3, 5)));
+    }
+
+    [Fact]
+    public void CanMove_EnPassantLater_IsIllegal()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(4, 1), new Square(4, 3));
+        board.CommitMove(new Square(0, 6), new Square(0, 5));
+        board.CommitMove(new Square(4, 3), new Square(4, 4));
+        board.CommitMove(new Square(3, 6), new Square(3, 4));
+        board.CommitMove(new Square(7, 1), new Square(7, 2));
+        board.CommitMove(new Square(0, 5), new Square(0, 4));
+
+        Assert.False(board.CanMove(new Square(4, 4), new Square(3, 5), PlayerColor.White).IsLegal);
+    }
+
+    [Theory]
+    [InlineData(null, PieceKind.Queen)]
+    [InlineData(PieceKind.Knight, PieceKind.Knight)]
+    public void CommitMove_PawnReachingLastRank_Promotes(PieceKind? requested, PieceKind expected)
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(0, 6), new Square(1, 5)); // 黒の a7 を b6 へ退ける
+        board.CommitMove(new Square(0, 1), new Square(0, 6)); // 白のポーンを a7 へ
+        Piece? pawn = board.PieceAt(new Square(0, 6));
+
+        Piece? captured = board.CommitMove(new Square(0, 6), new Square(1, 7), requested);
+
+        Assert.Equal(PieceKind.Knight, Assert.IsType<TestPiece>(captured).Kind);
+        Assert.Equal(expected, board.KindAt(new Square(1, 7)));
+        var promoted = Assert.IsType<TestPiece>(board.PieceAt(new Square(1, 7)));
+        Assert.NotSame(pawn, promoted);
+        Assert.Equal(expected, promoted.Kind);
+        Assert.Equal(PlayerColor.White, promoted.Color);
+        Assert.Equal((1, 7), (promoted.X, promoted.Y));
+    }
+
+    [Fact]
+    public void Judge_FoolsMate_IsCheckmate()
+    {
+        Board board = CreateBoard();
+        board.Initialize();
+        board.CommitMove(new Square(5, 1), new Square(5, 2)); // f3
+        board.CommitMove(new Square(4, 6), new Square(4, 4)); // e5
+        board.CommitMove(new Square(6, 1), new Square(6, 3)); // g4
+        Assert.Equal(GameStatus.Ongoing, Judge.Evaluate(board, PlayerColor.Black));
+
+        board.CommitMove(new Square(3, 7), new Square(7, 3)); // Qh4#
+
+        Assert.Equal(GameStatus.Checkmate, Judge.Evaluate(board, PlayerColor.White));
     }
 
     [Fact]
