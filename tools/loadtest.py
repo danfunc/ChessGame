@@ -63,6 +63,13 @@ ALL_END_REASONS = KNOWN_END_REASONS + ("Other",)
 FORBIDDEN_JSON_KEYS = ("seatToken", "inviteCode")
 
 
+def _format_net_error_type(err: BaseException) -> str:
+    err_no = getattr(err, "errno", None)
+    if err_no is not None:
+        return f"{type(err).__name__}/{err_no}"
+    return type(err).__name__
+
+
 class ApiClient:
     """Thread-local HTTP/HTTPS keep-alive client without implicit retries."""
 
@@ -133,7 +140,7 @@ class ApiClient:
         except (http.client.HTTPException, OSError) as err:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
             self._reset_conn()
-            return None, None, elapsed_ms, f"{type(err).__name__}: {err}"
+            return None, None, elapsed_ms, _format_net_error_type(err)
 
         if not raw:
             return status, None, elapsed_ms, None
@@ -158,11 +165,14 @@ class MetricsCollector:
                 "http4xx": 0,
                 "http5xx": 0,
                 "net_errors": 0,
+                "net_errors_by_type": {},
             }
             for ep in ENDPOINTS
         }
         self._games: dict[str, dict[str, Any]] = {}
         self._unmatched: list[str] = []
+        self._active_players = 0
+        self._peak_active_players = 0
 
     def record_http(
         self,
@@ -176,6 +186,9 @@ class MetricsCollector:
             bucket["requests"] += 1
             if net_error is not None or status is None:
                 bucket["net_errors"] += 1
+                err_key = net_error if net_error else "UnknownError"
+                err_map = bucket["net_errors_by_type"]
+                err_map[err_key] = err_map.get(err_key, 0) + 1
                 return
             bucket["completed"] += 1
             bucket["latencies_ms"].append(elapsed_ms)
@@ -191,6 +204,17 @@ class MetricsCollector:
     def record_unmatched(self, reason: str) -> None:
         with self._lock:
             self._unmatched.append(reason)
+
+    def enter_active_play(self) -> None:
+        with self._lock:
+            self._active_players += 1
+            if self._active_players > self._peak_active_players:
+                self._peak_active_players = self._active_players
+
+    def leave_active_play(self) -> None:
+        with self._lock:
+            if self._active_players > 0:
+                self._active_players -= 1
 
     def record_game_matched(self, game_id: str) -> None:
         with self._lock:
@@ -243,6 +267,7 @@ class MetricsCollector:
             total_http4xx = 0
             total_http5xx = 0
             total_net_errors = 0
+            total_net_errors_by_type: dict[str, int] = {}
 
             for ep in ENDPOINTS:
                 bucket = self._endpoints[ep]
@@ -252,6 +277,10 @@ class MetricsCollector:
                 total_http4xx += bucket["http4xx"]
                 total_http5xx += bucket["http5xx"]
                 total_net_errors += bucket["net_errors"]
+                for err_key, count in bucket["net_errors_by_type"].items():
+                    total_net_errors_by_type[err_key] = (
+                        total_net_errors_by_type.get(err_key, 0) + count
+                    )
                 endpoint_stats[ep] = {
                     "requests": bucket["requests"],
                     "completed": bucket["completed"],
@@ -263,10 +292,12 @@ class MetricsCollector:
                     "http4xx": bucket["http4xx"],
                     "http5xx": bucket["http5xx"],
                     "netErrors": bucket["net_errors"],
+                    "netErrorsByType": dict(sorted(bucket["net_errors_by_type"].items())),
                 }
 
             expected_games = effective_players // 2
             matched_games = len(self._games)
+            peak_concurrent_games = self._peak_active_players // 2
             finished_games = 0
             end_reasons: dict[str, int] = {k: 0 for k in ALL_END_REASONS}
             for entry in self._games.values():
@@ -293,6 +324,7 @@ class MetricsCollector:
             "effectivePlayers": effective_players,
             "expectedGames": expected_games,
             "matchedGames": matched_games,
+            "peakConcurrentGames": peak_concurrent_games,
             "finishedGames": finished_games,
             "unfinishedGames": unfinished_games,
             "unmatchedPlayers": unmatched_players,
@@ -303,6 +335,7 @@ class MetricsCollector:
             "totalHttp4xx": total_http4xx,
             "totalHttp5xx": total_http5xx,
             "totalNetErrors": total_net_errors,
+            "netErrorsByType": dict(sorted(total_net_errors_by_type.items())),
             "elapsedSeconds": round(elapsed_seconds, 3),
             "throughputRps": throughput_rps,
             "endpoints": endpoint_stats,
@@ -628,22 +661,58 @@ def run_player(
 
         collector.record_game_matched(game_id)
 
+        in_active_play = False
+        if not state.get("isGameOver"):
+            collector.enter_active_play()
+            in_active_play = True
+
         # Play until game over or global deadline.
-        while not state.get("isGameOver") and time.monotonic() < deadline:
-            if state.get("currentTurn") == my_color:
-                move_count = int(state.get("moveCount") or 0)
-                if move_count >= max_plies:
-                    r_status, r_body, r_err = _timed_request(
+        try:
+            while not state.get("isGameOver") and time.monotonic() < deadline:
+                if state.get("currentTurn") == my_color:
+                    move_count = int(state.get("moveCount") or 0)
+                    if move_count >= max_plies:
+                        r_status, r_body, r_err = _timed_request(
+                            client,
+                            collector,
+                            "POST /api/games/{id}/resign",
+                            "POST",
+                            f"/api/games/{game_id}/resign",
+                            headers=auth_headers,
+                        )
+                        if r_err is None and r_status == 200 and isinstance(r_body, dict):
+                            state = _strip_secret_fields(r_body)
+                        else:
+                            g_status, g_body, g_err = _timed_request(
+                                client,
+                                collector,
+                                "GET /api/games/{id}",
+                                "GET",
+                                f"/api/games/{game_id}",
+                                headers=auth_headers,
+                            )
+                            if g_status == 404:
+                                break
+                            if g_err is None and g_status == 200 and isinstance(g_body, dict):
+                                state = _strip_secret_fields(g_body)
+                            if not state.get("isGameOver"):
+                                _sleep_clamped(poll_interval, deadline)
+                        continue
+
+                    lm_status, lm_body, lm_err = _timed_request(
                         client,
                         collector,
-                        "POST /api/games/{id}/resign",
-                        "POST",
-                        f"/api/games/{game_id}/resign",
-                        headers=auth_headers,
+                        "GET /api/games/{id}/legal-moves",
+                        "GET",
+                        f"/api/games/{game_id}/legal-moves",
                     )
-                    if r_err is None and r_status == 200 and isinstance(r_body, dict):
-                        state = _strip_secret_fields(r_body)
-                    else:
+                    if lm_status == 404:
+                        break
+                    if lm_err is not None or lm_status != 200 or not isinstance(lm_body, list):
+                        _sleep_clamped(poll_interval, deadline)
+                        continue
+
+                    if len(lm_body) == 0:
                         g_status, g_body, g_err = _timed_request(
                             client,
                             collector,
@@ -658,63 +727,48 @@ def run_player(
                             state = _strip_secret_fields(g_body)
                         if not state.get("isGameOver"):
                             _sleep_clamped(poll_interval, deadline)
-                    continue
+                        continue
 
-                lm_status, lm_body, lm_err = _timed_request(
-                    client,
-                    collector,
-                    "GET /api/games/{id}/legal-moves",
-                    "GET",
-                    f"/api/games/{game_id}/legal-moves",
-                )
-                if lm_status == 404:
-                    break
-                if lm_err is not None or lm_status != 200 or not isinstance(lm_body, list):
-                    _sleep_clamped(poll_interval, deadline)
-                    continue
+                    chosen_move = rng.choice(lm_body)
+                    think_time = rng.uniform(think_min, think_max)
+                    if not _sleep_clamped(think_time, deadline):
+                        break
 
-                if len(lm_body) == 0:
-                    g_status, g_body, g_err = _timed_request(
+                    m_status, m_body, m_err = _timed_request(
                         client,
                         collector,
-                        "GET /api/games/{id}",
-                        "GET",
-                        f"/api/games/{game_id}",
+                        "POST /api/games/{id}/move",
+                        "POST",
+                        f"/api/games/{game_id}/move",
+                        body=chosen_move,
                         headers=auth_headers,
                     )
-                    if g_status == 404:
+                    if m_err is None and m_status == 200 and isinstance(m_body, dict):
+                        state = _strip_secret_fields(m_body)
+                    elif (
+                        m_err is None
+                        and m_status == 409
+                        and isinstance(m_body, dict)
+                        and isinstance(m_body.get("state"), dict)
+                    ):
+                        state = _strip_secret_fields(m_body["state"])
+                    elif m_status == 404:
                         break
-                    if g_err is None and g_status == 200 and isinstance(g_body, dict):
-                        state = _strip_secret_fields(g_body)
-                    if not state.get("isGameOver"):
-                        _sleep_clamped(poll_interval, deadline)
-                    continue
-
-                chosen_move = rng.choice(lm_body)
-                think_time = rng.uniform(think_min, think_max)
-                if not _sleep_clamped(think_time, deadline):
-                    break
-
-                m_status, m_body, m_err = _timed_request(
-                    client,
-                    collector,
-                    "POST /api/games/{id}/move",
-                    "POST",
-                    f"/api/games/{game_id}/move",
-                    body=chosen_move,
-                    headers=auth_headers,
-                )
-                if m_err is None and m_status == 200 and isinstance(m_body, dict):
-                    state = _strip_secret_fields(m_body)
-                elif (
-                    m_err is None
-                    and m_status == 409
-                    and isinstance(m_body, dict)
-                    and isinstance(m_body.get("state"), dict)
-                ):
-                    state = _strip_secret_fields(m_body["state"])
-                elif m_status == 404:
-                    break
+                    else:
+                        if not _sleep_clamped(poll_interval, deadline):
+                            break
+                        g_status, g_body, g_err = _timed_request(
+                            client,
+                            collector,
+                            "GET /api/games/{id}",
+                            "GET",
+                            f"/api/games/{game_id}",
+                            headers=auth_headers,
+                        )
+                        if g_status == 404:
+                            break
+                        if g_err is None and g_status == 200 and isinstance(g_body, dict):
+                            state = _strip_secret_fields(g_body)
                 else:
                     if not _sleep_clamped(poll_interval, deadline):
                         break
@@ -730,21 +784,9 @@ def run_player(
                         break
                     if g_err is None and g_status == 200 and isinstance(g_body, dict):
                         state = _strip_secret_fields(g_body)
-            else:
-                if not _sleep_clamped(poll_interval, deadline):
-                    break
-                g_status, g_body, g_err = _timed_request(
-                    client,
-                    collector,
-                    "GET /api/games/{id}",
-                    "GET",
-                    f"/api/games/{game_id}",
-                    headers=auth_headers,
-                )
-                if g_status == 404:
-                    break
-                if g_err is None and g_status == 200 and isinstance(g_body, dict):
-                    state = _strip_secret_fields(g_body)
+        finally:
+            if in_active_play:
+                collector.leave_active_play()
 
         if state.get("isGameOver"):
             collector.record_game_finished(
@@ -775,7 +817,8 @@ def print_summary(report: dict[str, Any]) -> None:
     )
     print(
         f"Games:           matched={m['matchedGames']} finished={m['finishedGames']} "
-        f"unfinished={m['unfinishedGames']} unmatchedPlayers={m['unmatchedPlayers']}"
+        f"unfinished={m['unfinishedGames']} unmatchedPlayers={m['unmatchedPlayers']} "
+        f"peakConcurrentGames={m['peakConcurrentGames']}"
     )
     if m["unmatchedByReason"]:
         print(f"UnmatchedBy:     {m['unmatchedByReason']}")
@@ -803,6 +846,8 @@ def print_summary(report: dict[str, Any]) -> None:
         )
         if s["httpErrorsByStatus"]:
             print(f"  HTTP errors: {s['httpErrorsByStatus']}")
+        if s["netErrorsByType"]:
+            print(f"  Net errors:  {s['netErrorsByType']}")
 
     sr = m.get("serverResources")
     if sr is not None:

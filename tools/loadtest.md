@@ -10,7 +10,7 @@
 
 ## Release サーバー起動例
 
-SQLite DB を一時ディレクトリ配下に置き、シード対局を無効 (`CHESS_SEED_GAMES=0`) にして起動します。
+SQLite DB を一時ディレクトリ配下に置き、シード対局を無効 (`CHESS_SEED_GAMES=0`) にして起動します。本番 (`deploy/k8s/deployment.yaml`) では `CHESS_SEED_GAMES=100` が設定されています。
 
 ```bash
 dotnet build -c Release --disable-build-servers Web/ChessGame.Web.csproj
@@ -48,7 +48,7 @@ ps -o pid=,comm= -p "$PID"
 | `--think-max` | `2.0` | 指し手前の最大待機秒 |
 | `--max-plies` | `80` | 自手番で `moveCount >= max-plies` になったら投了して終局 |
 | `--poll-interval` | `2.0` | 待機中・相手番のポーリング間隔秒 (ブラウザの `2000ms` 相当) |
-| `--ramp-seconds` | `0.0` | `0` なら `Barrier` で同時開始、`> 0` なら均等にずらして開始 |
+| `--ramp-seconds` | `0.0` | `0` なら `Barrier` で同時開始、`> 0` なら均等にずらして開始 (macOS の 200 人試験では `2` 程度を推奨) |
 | `--timeout` | `900.0` | 全体の上限秒数 |
 | `--http-timeout` | `15.0` | リクエスト単位のソケットタイムアウト秒 |
 | `--json-out` | なし | 結果 JSON の保存先 (親ディレクトリを自動作成) |
@@ -80,6 +80,15 @@ ps -o pid=,comm= -p "$PID"
 - CPU: `500m` (`50.0%`)
 - Memory: `256Mi` (`256.0 MiB`)
 
+### 主な追加出力メトリクス
+
+- `netErrorsByType`: 通信・プロトコル例外の型別件数 (`errno` がある場合は `型名/errno`、ない場合は `型名`、不明時は `UnknownError`)。トップレベル (全エンドポイント合算) と各エンドポイント別に出力されます。
+- `peakConcurrentGames`: 対局中プレイヤー数のピーク (`_peak_active_players // 2`) から算出した同時進行局数のピーク。マッチ成立後にすでに終局済み (`isGameOver=true`) の場合はカウント対象外です。
+
+### macOS での同時接続バーストに関する注意
+
+macOS では `kern.ipc.somaxconn = 128` が既定のため、`--players 200 --ramp-seconds 0` で 200 接続を一斉バーストさせると accept キュー溢れにより ASP.NET Core 到達前に `net_error` が発生しえます。macOS で 200 人試験を実行する場合は `--ramp-seconds 2` 程度の指定を推奨します。
+
 ## 実行例
 
 ### スモークテスト (`--players 10`)
@@ -101,6 +110,7 @@ python3 tools/loadtest.py \
   --base-url http://127.0.0.1:5187 \
   --players 200 \
   --time-control 5+0 \
+  --ramp-seconds 2 \
   --seed 42 \
   --server-pid "$PID" \
   --json-out "$TMPDIR/loadtest-200.json"
