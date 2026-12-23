@@ -33,6 +33,7 @@
   const CHANGE_SOURCE_REOPEN_MS = 30000;
   const LOBBY_POLL_INTERVAL_MS = 3000;
   const ELAPSED_TIMER_INTERVAL_MS = 1000;
+  const DRAG_THRESHOLD_PX = 6;
   const CLOCK_TICK_INTERVAL_MS = 200;
   const LOW_TIME_THRESHOLD_MS = 30000;
   const QUICK_MATCH_TIMEOUT_SEC = 180;
@@ -101,6 +102,8 @@
   let inviteCode = null;
   let selectedSquare = null;
   let pendingPromotion = null;
+  let drag = null;
+  let suppressClick = false;
   let busy = false;
   let stateEpoch = 0;
   let mutationVersion = 0;
@@ -576,6 +579,7 @@
   function setView(view) {
     currentView = view;
     closePromotionDialog();
+    endDrag();
     if (view === "lobby") {
       lobbyViewEl.hidden = false;
       gameViewEl.hidden = true;
@@ -586,7 +590,7 @@
     } else {
       lobbyViewEl.hidden = true;
       gameViewEl.hidden = false;
-      headerSubtitleEl.textContent = "駒をクリックしてから移動先をクリックして指してください";
+      headerSubtitleEl.textContent = "駒をクリックして移動先を選ぶか、駒をドラッグして指してください";
       stopLobbyPolling();
     }
   }
@@ -1035,6 +1039,9 @@
       : "選択中: なし";
 
     syncPromotionDialog();
+    if (drag && !canMoveFrom(drag.fromX, drag.fromY)) {
+      endDrag();
+    }
 
     const targets = new Set(
       selectedSquare
@@ -1080,6 +1087,13 @@
           if (gameState.inCheck && piece.kind === "King" && piece.color === gameState.currentTurn) {
             sqBtn.classList.add("in-check");
           }
+        }
+
+        if (canMoveFrom(x, y)) {
+          sqBtn.classList.add("movable");
+        }
+        if (drag?.ghost && drag.fromX === x && drag.fromY === y) {
+          sqBtn.classList.add("drag-source");
         }
 
         if (targets.has(squareNotation(x, y))) {
@@ -1404,6 +1418,105 @@
     }
 
     await tryMove(selectedSquare.x, selectedSquare.y, x, y);
+  }
+
+  function canMoveFrom(x, y) {
+    return (
+      Boolean(gameState) &&
+      !busy &&
+      !gameState.isGameOver &&
+      !quickMatchTimedOut &&
+      currentView === "game" &&
+      legalMovesFrom(x, y).length > 0
+    );
+  }
+
+  function squareAtPoint(clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY)?.closest(".square");
+    return el && boardEl.contains(el) ? { x: Number(el.dataset.x), y: Number(el.dataset.y) } : null;
+  }
+
+  function onBoardPointerDown(event) {
+    if (drag || !event.isPrimary || event.button !== 0) {
+      return;
+    }
+    const from = squareAtPoint(event.clientX, event.clientY);
+    if (from && canMoveFrom(from.x, from.y)) {
+      drag = {
+        pointerId: event.pointerId,
+        fromX: from.x,
+        fromY: from.y,
+        startX: event.clientX,
+        startY: event.clientY,
+        ghost: null
+      };
+    }
+  }
+
+  function onPointerMove(event) {
+    if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    if (!drag.ghost) {
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < DRAG_THRESHOLD_PX) {
+        return;
+      }
+      startDrag();
+    }
+    drag.ghost.style.left = `${event.clientX}px`;
+    drag.ghost.style.top = `${event.clientY}px`;
+  }
+
+  function startDrag() {
+    // 描き直しで元のマスが消えても動きを受け取り続けるため、盤全体で捕まえる。
+    boardEl.setPointerCapture(drag.pointerId);
+    const source = boardEl.querySelector(`.square[data-x="${drag.fromX}"][data-y="${drag.fromY}"]`);
+    const ghost = source.querySelector("span").cloneNode(true);
+    ghost.classList.add("drag-ghost");
+    ghost.style.fontSize = getComputedStyle(source).fontSize;
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+    selectedSquare = { x: drag.fromX, y: drag.fromY };
+    showError("");
+    render();
+  }
+
+  function endDrag() {
+    drag?.ghost?.remove();
+    drag = null;
+  }
+
+  function onPointerUp(event) {
+    if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    const { fromX, fromY, ghost } = drag;
+    endDrag();
+    if (!ghost) {
+      return;
+    }
+
+    // ドラッグの終わりに続く click を、マスのクリックとして扱わない。
+    suppressClick = true;
+    setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+
+    const to = squareAtPoint(event.clientX, event.clientY);
+    if (!to) {
+      selectedSquare = null;
+    }
+    render();
+    if (to && (to.x !== fromX || to.y !== fromY)) {
+      tryMove(fromX, fromY, to.x, to.y);
+    }
+  }
+
+  function onPointerCancel(event) {
+    if (drag && event.pointerId === drag.pointerId) {
+      endDrag();
+      render();
+    }
   }
 
   async function tryMove(fromX, fromY, toX, toY) {
@@ -2225,6 +2338,19 @@
   cancelWaitingBtn.addEventListener("click", cancelWaitingGame);
   resignBtn.addEventListener("click", resignGame);
   copyInviteBtn.addEventListener("click", copyInviteLink);
+  boardEl.addEventListener("pointerdown", onBoardPointerDown);
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
+  boardEl.addEventListener(
+    "click",
+    (event) => {
+      if (suppressClick) {
+        event.stopPropagation();
+      }
+    },
+    true
+  );
   promotionCancelBtn.addEventListener("click", closePromotionDialog);
   promotionDialogEl.addEventListener("close", () => {
     pendingPromotion = null;

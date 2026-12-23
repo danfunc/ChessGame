@@ -770,3 +770,22 @@ body {
   font-size: 0.75rem;
   color: #16181d;
 }
+
+/* 指で動かせる駒の上では、ページのスクロールより駒の移動を優先する。 */
+.square.movable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.square.drag-source > span {
+  opacity: 0.35;
+}
+
+.drag-ghost {
+  position: fixed;
+  z-index: 10;
+  line-height: 1;
+  transform: translate(-50%, -50%) scale(1.15);
+  pointer-events: none;
+  user-select: none;
+}
