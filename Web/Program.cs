@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Threading.Channels;
 using ChessGame.Web;
+using Microsoft.Net.Http.Headers;
 
 var app = ChessGameWebApp.BuildApp(args);
 app.Run();
@@ -7,6 +9,7 @@ app.Run();
 public static class ChessGameWebApp
 {
     public const string SeatTokenHeader = "X-Seat-Token";
+    private static readonly TimeSpan EventStreamKeepAlive = TimeSpan.FromSeconds(15);
 
     public static WebApplication BuildApp(
         string[]? args = null,
@@ -201,10 +204,56 @@ public static class ChessGameWebApp
         app.MapGet("/api/games/{id}", (string id, HttpRequest httpRequest, GameManager manager) =>
         {
             string? seatToken = ReadSeatToken(httpRequest);
-            GameStateDto? game = manager.GetGame(id, seatToken);
-            return game is null
-                ? Results.NotFound(new ErrorResponse("指定されたゲームが見つかりません。"))
-                : Results.Ok(game);
+            IList<EntityTagHeaderValue> known = httpRequest.GetTypedHeaders().IfNoneMatch;
+            GameStateDto? game = manager.GetGameIfChanged(
+                id,
+                seatToken,
+                version => known.Any(tag => tag.Compare(StateETag(version), useStrongComparison: false)),
+                out long? unchangedVersion);
+
+            // 残り時間は番号が同じでも変わるので、ブラウザのキャッシュには残させない。
+            HttpResponse response = httpRequest.HttpContext.Response;
+            response.Headers.CacheControl = "no-store";
+            if (unchangedVersion is long version)
+            {
+                response.GetTypedHeaders().ETag = StateETag(version);
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+
+            if (game is null)
+            {
+                return Results.NotFound(new ErrorResponse("指定されたゲームが見つかりません。"));
+            }
+
+            response.GetTypedHeaders().ETag = StateETag(game.Version);
+            return Results.Ok(game);
+        });
+
+        // 変更番号だけを流す。席トークンは不要で、盤面は受け手が GET /api/games/{id} で取る。
+        app.MapGet("/api/games/{id}/events", async (string id, HttpContext context, GameManager manager, IHostApplicationLifetime lifetime) =>
+        {
+            using GameChangeFeed.Subscription? subscription = manager.SubscribeChanges(id);
+            if (subscription is null)
+            {
+                await Results.NotFound(new ErrorResponse("指定されたゲームが見つかりません。")).ExecuteAsync(context);
+                return;
+            }
+
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+
+            // 停止時に待たされないよう、アプリの停止でも接続を終える。
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+                context.RequestAborted, lifetime.ApplicationStopping);
+            try
+            {
+                await WriteVersionEventsAsync(context.Response, subscription.Reader, stop.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // 切断または停止
+            }
         });
 
         app.MapGet("/api/games/{id}/legal-moves", (string id, GameManager manager) =>
@@ -249,6 +298,42 @@ public static class ChessGameWebApp
         });
 
         return app;
+    }
+
+    private static EntityTagHeaderValue StateETag(long version) => new($"\"{version}\"", isWeak: true);
+
+    private static async Task WriteVersionEventsAsync(
+        HttpResponse response, ChannelReader<long> versions, CancellationToken cancellationToken)
+    {
+        Task<bool> next = versions.WaitToReadAsync(cancellationToken).AsTask();
+        while (true)
+        {
+            string message;
+            try
+            {
+                if (!await next.WaitAsync(EventStreamKeepAlive, cancellationToken))
+                {
+                    return;
+                }
+
+                if (!versions.TryRead(out long version))
+                {
+                    next = versions.WaitToReadAsync(cancellationToken).AsTask();
+                    continue;
+                }
+
+                message = $"data: {version}\n\n";
+                next = versions.WaitToReadAsync(cancellationToken).AsTask();
+            }
+            catch (TimeoutException)
+            {
+                // 途中の proxy に無通信で切られないためのコメント行
+                message = ":\n\n";
+            }
+
+            await response.WriteAsync(message, cancellationToken);
+            await response.Body.FlushAsync(cancellationToken);
+        }
     }
 
     private static string? ReadSeatToken(HttpRequest httpRequest)

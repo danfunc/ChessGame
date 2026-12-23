@@ -26,7 +26,11 @@
   ];
 
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
-  const GAME_POLL_INTERVAL_MS = 2000;
+  // 変更通知 (SSE) がつながっている間の予備の確認。在席の知らせも兼ね、サーバーは 75 秒途絶えると離席とみなす。
+  const GAME_POLL_LIVE_INTERVAL_MS = 20000;
+  // 変更通知が使えないときの確認。変わっていなければ 304 が返る。
+  const GAME_POLL_FALLBACK_INTERVAL_MS = 2000;
+  const CHANGE_SOURCE_REOPEN_MS = 30000;
   const LOBBY_POLL_INTERVAL_MS = 3000;
   const ELAPSED_TIMER_INTERVAL_MS = 1000;
   const CLOCK_TICK_INTERVAL_MS = 200;
@@ -101,6 +105,11 @@
   let stateEpoch = 0;
   let mutationVersion = 0;
   let gamePollTimerId = null;
+  let changeSource = null;
+  let changeSourceLive = false;
+  let changeSourceOpenedAt = null;
+  let notifiedVersion = 0;
+  let fetchingEpoch = null;
   let lobbyPollTimerId = null;
   let elapsedTimerId = null;
   let clockTimerId = null;
@@ -436,6 +445,76 @@
     }
   }
 
+  function closeChangeSource() {
+    changeSource?.close();
+    changeSource = null;
+    changeSourceLive = false;
+    changeSourceOpenedAt = null;
+    notifiedVersion = 0;
+  }
+
+  function stopGameSync() {
+    stopGamePolling();
+    closeChangeSource();
+  }
+
+  function openChangeSourceIfNeeded() {
+    if (
+      changeSource ||
+      typeof EventSource === "undefined" ||
+      (changeSourceOpenedAt !== null && Date.now() - changeSourceOpenedAt < CHANGE_SOURCE_REOPEN_MS)
+    ) {
+      return;
+    }
+
+    const source = new EventSource(`/api/games/${encodeURIComponent(gameState.gameId)}/events`);
+    changeSource = source;
+    changeSourceOpenedAt = Date.now();
+
+    source.onmessage = (event) => {
+      if (source !== changeSource) {
+        return;
+      }
+      notifiedVersion = Math.max(notifiedVersion, Number(event.data) || 0);
+      if (!changeSourceLive) {
+        changeSourceLive = true;
+        scheduleGamePolling();
+      }
+      syncToNotifiedVersion();
+    };
+
+    source.onerror = () => {
+      if (source !== changeSource) {
+        return;
+      }
+      changeSourceLive = false;
+      if (source.readyState === EventSource.CLOSED) {
+        changeSource = null;
+      }
+      scheduleGamePolling();
+    };
+  }
+
+  function isBehindNotification() {
+    return Boolean(gameState) && notifiedVersion > gameState.version;
+  }
+
+  // 通知された番号に追いつくまで盤面を取る。取れなければ予備の確認に任せる。
+  async function syncToNotifiedVersion() {
+    const epoch = stateEpoch;
+    while (epoch === stateEpoch && !busy && isBehindNotification()) {
+      const before = gameState.version;
+      const shouldContinue = await pollGameState(epoch);
+      if (!shouldContinue || epoch !== stateEpoch) {
+        return;
+      }
+      if (gameState.version === before) {
+        scheduleGamePolling();
+        return;
+      }
+    }
+  }
+
   function stopLobbyPolling() {
     if (lobbyPollTimerId !== null) {
       clearTimeout(lobbyPollTimerId);
@@ -462,7 +541,7 @@
   }
 
   function stopAllTimers() {
-    stopGamePolling();
+    stopGameSync();
     stopLobbyPolling();
     stopElapsedTimer();
     stopClockTimer();
@@ -501,7 +580,7 @@
       lobbyViewEl.hidden = false;
       gameViewEl.hidden = true;
       headerSubtitleEl.textContent = "ロビーから対戦相手を見つけるか、AIと対戦してください";
-      stopGamePolling();
+      stopGameSync();
       stopElapsedTimer();
       stopClockTimer();
     } else {
@@ -620,7 +699,7 @@
       if (!quickMatchTimeoutPollSent && waitingElapsedSeconds(gameState.createdAt) >= QUICK_MATCH_TIMEOUT_SEC) {
         quickMatchTimeoutPollSent = true;
         const scheduledEpoch = stateEpoch;
-        pollGameState(scheduledEpoch);
+        pollGameState(scheduledEpoch).then(syncToNotifiedVersion);
       }
     };
 
@@ -654,6 +733,7 @@
         return;
       }
       await pollGameState(scheduledEpoch);
+      syncToNotifiedVersion();
     }, 250);
   }
 
@@ -1022,30 +1102,6 @@
     updateBusyControls();
   }
 
-  function stateSignature(state) {
-    if (!state) {
-      return "";
-    }
-    return [
-      state.gameId,
-      state.status,
-      state.blackJoined,
-      state.moveCount,
-      state.currentTurn,
-      state.isGameOver,
-      state.winner ?? "",
-      state.isDraw,
-      state.endReason ?? "",
-      state.timeControl ?? "",
-      state.clockRunningFor ?? "",
-      state.firstMoveDeadline ?? "",
-      state.yourColor ?? "",
-      state.whiteName ?? "",
-      state.blackName ?? "",
-      state.isPublic ? "1" : "0"
-    ].join("|");
-  }
-
   function scheduleGamePolling() {
     stopGamePolling();
     if (
@@ -1055,16 +1111,22 @@
       quickMatchTimedOut ||
       gameState.opponent !== "human"
     ) {
+      closeChangeSource();
       return;
     }
 
+    openChangeSourceIfNeeded();
+    const interval = changeSourceLive && !isBehindNotification()
+      ? GAME_POLL_LIVE_INTERVAL_MS
+      : GAME_POLL_FALLBACK_INTERVAL_MS;
     const scheduledEpoch = stateEpoch;
     gamePollTimerId = setTimeout(async () => {
       const shouldContinue = await pollGameState(scheduledEpoch);
       if (shouldContinue && scheduledEpoch === stateEpoch && currentView === "game") {
         scheduleGamePolling();
+        syncToNotifiedVersion();
       }
-    }, GAME_POLL_INTERVAL_MS);
+    }, interval);
   }
 
   function scheduleLobbyPolling() {
@@ -1117,6 +1179,20 @@
   }
 
   async function pollGameState(expectedEpoch) {
+    if (fetchingEpoch === expectedEpoch) {
+      return true;
+    }
+    fetchingEpoch = expectedEpoch;
+    try {
+      return await fetchGameIfChanged(expectedEpoch);
+    } finally {
+      if (fetchingEpoch === expectedEpoch) {
+        fetchingEpoch = null;
+      }
+    }
+  }
+
+  async function fetchGameIfChanged(expectedEpoch) {
     if (
       expectedEpoch !== stateEpoch ||
       currentView !== "game" ||
@@ -1132,7 +1208,7 @@
 
     const gameId = gameState.gameId;
     const startedMutation = mutationVersion;
-    const headers = {};
+    const headers = { "If-None-Match": `W/"${gameState.version}"` };
     if (seatToken) {
       headers["X-Seat-Token"] = seatToken;
     }
@@ -1144,6 +1220,10 @@
       }
       if (startedMutation !== mutationVersion || busy) {
         return true;
+      }
+
+      if (res.status === 304) {
+        return !gameState.isGameOver;
       }
 
       if (res.status === 404) {
@@ -1162,7 +1242,7 @@
           return false;
         }
 
-        stopGamePolling();
+        stopGameSync();
         clearSeatStorage(gameId);
         if (resumeGameInfo?.gameId === gameId) {
           resumeGameInfo = null;
@@ -1183,6 +1263,10 @@
         return true;
       }
 
+      if (nextState.version < gameState.version) {
+        return true;
+      }
+
       if (nextState.blackJoined) {
         inviteCode = null;
         if (seatToken) {
@@ -1193,7 +1277,7 @@
       syncClockSnapshot(nextState);
       updateClockDisplay();
 
-      if (stateSignature(nextState) === stateSignature(gameState)) {
+      if (nextState.version === gameState.version) {
         return !gameState.isGameOver;
       }
 
@@ -1215,7 +1299,7 @@
 
       render();
       if (gameState.isGameOver) {
-        stopGamePolling();
+        stopGameSync();
         return false;
       }
       return true;
@@ -1946,7 +2030,9 @@
         busy = false;
         render();
         if (gameState?.isGameOver) {
-          stopGamePolling();
+          stopGameSync();
+        } else {
+          syncToNotifiedVersion();
         }
       }
     }
@@ -1993,7 +2079,9 @@
         busy = false;
         render();
         if (gameState?.isGameOver) {
-          stopGamePolling();
+          stopGameSync();
+        } else {
+          syncToNotifiedVersion();
         }
       }
     }

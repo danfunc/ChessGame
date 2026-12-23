@@ -81,7 +81,8 @@ public sealed record GameStateDto(
     DateTimeOffset ServerNow,
     string? EndReason,
     bool InCheck,
-    IReadOnlyList<MoveRecord> LegalMoves);
+    IReadOnlyList<MoveRecord> LegalMoves,
+    long Version);
 
 public sealed record CreateGameResponse(
     string GameId,
@@ -112,7 +113,8 @@ public sealed record CreateGameResponse(
     DateTimeOffset ServerNow,
     string? EndReason,
     bool InCheck,
-    IReadOnlyList<MoveRecord> LegalMoves);
+    IReadOnlyList<MoveRecord> LegalMoves,
+    long Version);
 
 public sealed record JoinGameResponse(
     string GameId,
@@ -142,7 +144,8 @@ public sealed record JoinGameResponse(
     DateTimeOffset ServerNow,
     string? EndReason,
     bool InCheck,
-    IReadOnlyList<MoveRecord> LegalMoves);
+    IReadOnlyList<MoveRecord> LegalMoves,
+    long Version);
 
 public sealed record QuickMatchResponse(
     string GameId,
@@ -172,7 +175,8 @@ public sealed record QuickMatchResponse(
     DateTimeOffset ServerNow,
     string? EndReason,
     bool InCheck,
-    IReadOnlyList<MoveRecord> LegalMoves);
+    IReadOnlyList<MoveRecord> LegalMoves,
+    long Version);
 
 public sealed record CancelGameResponse(string GameId, bool Canceled);
 
@@ -226,12 +230,25 @@ public sealed class GameSession
     /// <summary>手番の側のキングが攻撃されているか。</summary>
     public bool InCheck { get; set; }
 
-    public DateTimeOffset LastStateChangedAt { get; set; }
+    public DateTimeOffset LastStateChangedAt { get; private set; }
+
+    /// <summary>応答に出る状態が変わるたびに増える番号。ETag と変更通知に使う。</summary>
+    public long Version { get; private set; } = 1;
+
+    public GameChangeFeed Changes { get; } = new();
     public List<RecordedGameMove> History { get; } = new();
     public bool StatsRecorded { get; set; }
     public object SyncRoot { get; } = new();
 
     public bool IsGameOver => Status == GameStatus.GameOver;
+
+    /// <summary><see cref="SyncRoot"/> を持ったまま呼ぶ。通知を受けた側の読み取りは、変更が終わるまで待たされる。</summary>
+    public void MarkChanged(DateTimeOffset at)
+    {
+        LastStateChangedAt = at;
+        Version++;
+        Changes.Publish(Version);
+    }
 
     public GameSession(
         string id,
@@ -512,7 +529,8 @@ public sealed class GameManager
             dto.ServerNow,
             dto.EndReason,
             dto.InCheck,
-            dto.LegalMoves);
+            dto.LegalMoves,
+            dto.Version);
     }
 
     public JoinResult JoinGame(string gameId, string? inviteCode, string? playerName = null)
@@ -557,7 +575,7 @@ public sealed class GameManager
             session.BlackJoined = true;
             session.BlackName = normalizedName;
             session.Status = GameStatus.InProgress;
-            session.LastStateChangedAt = now;
+            session.MarkChanged(now);
             session.FirstMoveDeadline = now + FirstMoveTimeout;
             session.ClockStartedAt = null;
 
@@ -611,7 +629,7 @@ public sealed class GameManager
                     session.BlackJoined = true;
                     session.BlackName = normalizedName;
                     session.Status = GameStatus.InProgress;
-                    session.LastStateChangedAt = now;
+                    session.MarkChanged(now);
                     session.FirstMoveDeadline = now + FirstMoveTimeout;
                     session.ClockStartedAt = null;
 
@@ -732,7 +750,7 @@ public sealed class GameManager
                 {
                     session.IsCanceled = true;
                     _lruOrder.Remove(node);
-                    _games.Remove(gameId);
+                    RemoveGameLocked(session);
                     return new JoinResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
                 }
 
@@ -756,7 +774,7 @@ public sealed class GameManager
                 session.BlackJoined = true;
                 session.BlackName = normalizedName;
                 session.Status = GameStatus.InProgress;
-                session.LastStateChangedAt = now;
+                session.MarkChanged(now);
                 session.FirstMoveDeadline = now + FirstMoveTimeout;
                 session.ClockStartedAt = null;
 
@@ -798,7 +816,7 @@ public sealed class GameManager
                 {
                     session.IsCanceled = true;
                     _lruOrder.Remove(node);
-                    _games.Remove(gameId);
+                    RemoveGameLocked(session);
                     return new CancelResult(false, StatusCodes.Status404NotFound, null, "指定されたゲームが見つかりません。");
                 }
 
@@ -814,7 +832,7 @@ public sealed class GameManager
 
                 session.IsCanceled = true;
                 _lruOrder.Remove(node);
-                _games.Remove(gameId);
+                RemoveGameLocked(session);
 
                 return new CancelResult(true, StatusCodes.Status200OK, new CancelGameResponse(gameId, true), null);
             }
@@ -823,6 +841,20 @@ public sealed class GameManager
 
     public GameStateDto? GetGame(string gameId, string? seatToken = null)
     {
+        return GetGameIfChanged(gameId, seatToken, isKnownVersion: null, out _);
+    }
+
+    /// <summary>
+    /// 盤面を返す。<paramref name="isKnownVersion"/> が今の番号を知っていれば、盤面を組み立てずに
+    /// <paramref name="unchangedVersion"/> へ番号を入れて <c>null</c> を返す。在席の記録と時間切れの判定はどちらでも行う。
+    /// </summary>
+    public GameStateDto? GetGameIfChanged(
+        string gameId,
+        string? seatToken,
+        Func<long, bool>? isKnownVersion,
+        out long? unchangedVersion)
+    {
+        unchangedVersion = null;
         if (!TryGetSession(gameId, out GameSession? session))
         {
             return null;
@@ -849,7 +881,29 @@ public sealed class GameManager
                 session.LastWhiteHeartbeatAt = now;
             }
 
+            if (isKnownVersion?.Invoke(session.Version) == true)
+            {
+                unchangedVersion = session.Version;
+                return null;
+            }
+
             return ToDto(session, yourColor, now);
+        }
+    }
+
+    /// <summary>対局の変更番号を購読する。対局がなければ <c>null</c>。</summary>
+    public GameChangeFeed.Subscription? SubscribeChanges(string gameId)
+    {
+        if (!TryGetSession(gameId, out GameSession? session))
+        {
+            return null;
+        }
+
+        lock (session.SyncRoot)
+        {
+            return session.IsCanceled || IsQuickMatchExpiredLocked(session, _timeProvider.GetUtcNow())
+                ? null
+                : session.Changes.Subscribe(session.Version);
         }
     }
 
@@ -1106,7 +1160,7 @@ public sealed class GameManager
             session.ResignedBy = loser;
             session.Winner = Judge.Resign(loser);
             session.Status = GameStatus.GameOver;
-            session.LastStateChangedAt = now;
+            session.MarkChanged(now);
             RecordGameOutcomeOnceLocked(session);
 
             return new OperationResult(true, StatusCodes.Status200OK, ToDto(session, callerColor, now), null);
@@ -1158,7 +1212,7 @@ public sealed class GameManager
                 if (remove)
                 {
                     _lruOrder.Remove(current);
-                    _games.Remove(session.Id);
+                    RemoveGameLocked(session);
                     affected++;
                 }
                 else if (transitioned)
@@ -1195,7 +1249,7 @@ public sealed class GameManager
         session.LastMove = move;
         session.MoveCount++;
         session.Turn.NextTurn();
-        session.LastStateChangedAt = now;
+        session.MarkChanged(now);
 
         PlayerColor next = session.Turn.CurrentPlayer;
         session.LegalMoves = ChessRulesHelper.EnumerateLegalMoves(session.Board, next);
@@ -1223,7 +1277,7 @@ public sealed class GameManager
         session.DrawReason = reason;
         session.EndReason = reason;
         session.Status = GameStatus.GameOver;
-        session.LastStateChangedAt = now;
+        session.MarkChanged(now);
         RecordGameOutcomeOnceLocked(session);
     }
 
@@ -1247,7 +1301,7 @@ public sealed class GameManager
                 session.EndReason = "Aborted";
                 session.FirstMoveDeadline = null;
                 session.ClockStartedAt = null;
-                session.LastStateChangedAt = endedAt;
+                session.MarkChanged(endedAt);
                 return true;
             }
 
@@ -1274,7 +1328,7 @@ public sealed class GameManager
                 session.ClockStartedAt = null;
                 session.FirstMoveDeadline = null;
                 session.Status = GameStatus.GameOver;
-                session.LastStateChangedAt = endedAt;
+                session.MarkChanged(endedAt);
 
                 PlayerColor opponent = activeColor == PlayerColor.White ? PlayerColor.Black : PlayerColor.White;
                 if (ChessRulesHelper.HasOnlyKing(session.Board, opponent))
@@ -1386,7 +1440,7 @@ public sealed class GameManager
             if (expired)
             {
                 _lruOrder.Remove(current);
-                _games.Remove(session.Id);
+                RemoveGameLocked(session);
                 removed++;
             }
 
@@ -1438,12 +1492,18 @@ public sealed class GameManager
 
     private static bool IsCoordinateInRange(int value) => value is >= 0 and <= 7;
 
+    private void RemoveGameLocked(GameSession session)
+    {
+        _games.Remove(session.Id);
+        session.Changes.Close();
+    }
+
     private void EvictOverflowLocked()
     {
         while (_games.Count > _maxGames && _lruOrder.First is LinkedListNode<GameSession> oldest)
         {
             _lruOrder.RemoveFirst();
-            _games.Remove(oldest.Value.Id);
+            RemoveGameLocked(oldest.Value);
         }
     }
 
@@ -1511,7 +1571,8 @@ public sealed class GameManager
             dto.ServerNow,
             dto.EndReason,
             dto.InCheck,
-            dto.LegalMoves);
+            dto.LegalMoves,
+            dto.Version);
     }
 
     private static QuickMatchResponse ToQuickMatchResponse(GameStateDto dto, string yourColor, string seatToken)
@@ -1544,7 +1605,8 @@ public sealed class GameManager
             dto.ServerNow,
             dto.EndReason,
             dto.InCheck,
-            dto.LegalMoves);
+            dto.LegalMoves,
+            dto.Version);
     }
 
     private static GameStateDto ToDto(GameSession session, PlayerColor? yourColor, DateTimeOffset now)
@@ -1618,7 +1680,8 @@ public sealed class GameManager
             now,
             session.EndReason,
             session.InCheck,
-            isYourTurn ? session.LegalMoves : Array.Empty<MoveRecord>());
+            isYourTurn ? session.LegalMoves : Array.Empty<MoveRecord>(),
+            session.Version);
     }
 
     public static string FormatOpponent(OpponentKind opponent)
