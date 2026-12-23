@@ -32,12 +32,12 @@ PIECE_CHARS = {
 
 HAIKU_SYSTEM_PROMPT = (
     "You are playing a chess game. "
-    "Respond with ONLY one legal move in 4-character coordinate notation "
-    "(e.g. e2e4) chosen strictly from the provided legal moves list. "
+    "Respond with ONLY one legal move in coordinate notation "
+    "(e.g. e2e4, or e7e8q for a promotion) chosen strictly from the provided legal moves list. "
     "Do not include any explanation or extra text."
 )
 
-MOVE_PATTERN = re.compile(r"\b([a-h][1-8])[-\s]?([a-h][1-8])\b", re.IGNORECASE)
+MOVE_PATTERN = re.compile(r"\b([a-h][1-8])[-\s]?([a-h][1-8])([qrbn]?)\b", re.IGNORECASE)
 
 
 class ApiClient:
@@ -110,10 +110,14 @@ class ApiClient:
         raise RuntimeError(f"{method} {full_path} failed: {last_err}")
 
 
-def to_move_key(move: dict[str, int]) -> str:
+PROMOTION_SUFFIX = {"Queen": "q", "Rook": "r", "Bishop": "b", "Knight": "n"}
+
+
+def to_move_key(move: dict[str, Any]) -> str:
     return (
         f"{chr(ord('a') + move['fromX'])}{move['fromY'] + 1}"
         f"{chr(ord('a') + move['toX'])}{move['toY'] + 1}"
+        f"{PROMOTION_SUFFIX.get(move.get('promotion'), '')}"
     )
 
 
@@ -157,12 +161,14 @@ def parse_move(text: str, legal_keys: set[str]) -> str | None:
         return cleaned
 
     matches = MOVE_PATTERN.findall(text)
-    found = [f"{a.lower()}{b.lower()}" for a, b in matches]
+    found = [f"{a}{b}{p}".lower() for a, b, p in matches]
     unique = set(found)
     if len(unique) == 1:
         only = next(iter(unique))
         if only in legal_keys:
             return only
+        if f"{only}q" in legal_keys:
+            return f"{only}q"
     return None
 
 
@@ -219,7 +225,7 @@ def choose_haiku_move(
             prompt = (
                 f"{base_prompt}\n\n"
                 "Your previous response was invalid or not in the Legal moves list. "
-                f"Reply with ONLY one exact 4-character move from the list (e.g. {sorted_keys[0]})."
+                f"Reply with ONLY one exact move from the list (e.g. {sorted_keys[0]})."
             )
         ok, output = call_claude_haiku(prompt, timeout_sec)
         if ok:

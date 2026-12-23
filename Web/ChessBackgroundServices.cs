@@ -157,7 +157,7 @@ public sealed class DbSeederHostedService : BackgroundService
                 List<MoveRecord> legalMoves = ChessRulesHelper.EnumerateLegalMoves(board, player);
                 if (legalMoves.Count == 0)
                 {
-                    winner = null;
+                    winner = board.IsInCheck(player) ? ChessRules.Opponent(player) : null;
                     break;
                 }
 
@@ -166,14 +166,12 @@ public sealed class DbSeederHostedService : BackgroundService
                 string moveKey = ChessRulesHelper.ToMoveKey(chosen);
                 history.Add(new RecordedGameMove(positionKey, moveKey, player));
 
-                board.CommitMove(new Square(chosen.FromX, chosen.FromY), new Square(chosen.ToX, chosen.ToY));
+                ChessRulesHelper.TryParsePromotion(chosen.Promotion, out PieceKind? promotion);
+                board.CommitMove(
+                    new Square(chosen.FromX, chosen.FromY),
+                    new Square(chosen.ToX, chosen.ToY),
+                    promotion);
                 turn.NextTurn();
-
-                winner = Judge.CheckWinner(board);
-                if (winner is not null)
-                {
-                    break;
-                }
             }
 
             _statsStore.RecordGame(history, winner);

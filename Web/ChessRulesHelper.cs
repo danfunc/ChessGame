@@ -24,21 +24,35 @@ public static class ChessRulesHelper
             for (int fromX = 0; fromX < 8; fromX++)
             {
                 var from = new Square(fromX, fromY);
-                for (int toY = 0; toY < 8; toY++)
+                if (board.PieceAt(from)?.Color != player)
                 {
-                    for (int toX = 0; toX < 8; toX++)
-                    {
-                        var to = new Square(toX, toY);
-                        if (board.CanMove(from, to, player).IsLegal)
-                        {
-                            moves.Add(new MoveRecord(fromX, fromY, toX, toY));
-                        }
-                    }
+                    continue;
+                }
+
+                foreach (ChessMove move in board.LegalMoves(from))
+                {
+                    moves.Add(new MoveRecord(fromX, fromY, move.To.X, move.To.Y, move.Promote?.ToString()));
                 }
             }
         }
 
         return moves;
+    }
+
+    /// <summary>
+    /// 昇格先の名前を駒の種類に直す。未指定は <c>null</c> (昇格する手ではクイーン扱い)。
+    /// </summary>
+    public static bool TryParsePromotion(string? raw, out PieceKind? promotion)
+    {
+        promotion = raw switch
+        {
+            "Queen" => PieceKind.Queen,
+            "Rook" => PieceKind.Rook,
+            "Bishop" => PieceKind.Bishop,
+            "Knight" => PieceKind.Knight,
+            _ => null
+        };
+        return raw is null || promotion is not null;
     }
 
     public static bool HasOnlyKing(Board board, PlayerColor color)
@@ -90,14 +104,20 @@ public static class ChessRulesHelper
         return new string(chars);
     }
 
+    /// <summary>
+    /// 着手を "e2e4" の形にする。昇格では "e7e8q" のように昇格先を付ける。
+    /// </summary>
     public static string ToMoveKey(MoveRecord move)
     {
-        return $"{(char)('a' + move.FromX)}{move.FromY + 1}{(char)('a' + move.ToX)}{move.ToY + 1}";
-    }
-
-    public static string ToMoveKey(Square from, Square to)
-    {
-        return $"{(char)('a' + from.X)}{from.Y + 1}{(char)('a' + to.X)}{to.Y + 1}";
+        string suffix = move.Promotion switch
+        {
+            "Queen" => "q",
+            "Rook" => "r",
+            "Bishop" => "b",
+            "Knight" => "n",
+            _ => ""
+        };
+        return $"{(char)('a' + move.FromX)}{move.FromY + 1}{(char)('a' + move.ToX)}{move.ToY + 1}{suffix}";
     }
 
     private static char EncodeSquare(Piece? piece, PieceKind? kind)

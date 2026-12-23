@@ -36,9 +36,14 @@ public sealed record QuickMatchRequest(string? PlayerName = null, string? TimeCo
 
 public sealed record JoinLobbyRequest(string? PlayerName = null);
 
-public sealed record MoveRequest(int FromX, int FromY, int ToX, int ToY);
+public sealed record MoveRequest(int FromX, int FromY, int ToX, int ToY, string? Promotion = null);
 
-public sealed record MoveRecord(int FromX, int FromY, int ToX, int ToY);
+public sealed record MoveRecord(
+    int FromX,
+    int FromY,
+    int ToX,
+    int ToY,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Promotion = null);
 
 public sealed record SquarePieceDto(string Kind, string Color);
 
@@ -74,7 +79,9 @@ public sealed record GameStateDto(
     string? ClockRunningFor,
     DateTimeOffset? FirstMoveDeadline,
     DateTimeOffset ServerNow,
-    string? EndReason);
+    string? EndReason,
+    bool InCheck,
+    IReadOnlyList<MoveRecord> LegalMoves);
 
 public sealed record CreateGameResponse(
     string GameId,
@@ -103,7 +110,9 @@ public sealed record CreateGameResponse(
     string? ClockRunningFor,
     DateTimeOffset? FirstMoveDeadline,
     DateTimeOffset ServerNow,
-    string? EndReason);
+    string? EndReason,
+    bool InCheck,
+    IReadOnlyList<MoveRecord> LegalMoves);
 
 public sealed record JoinGameResponse(
     string GameId,
@@ -131,7 +140,9 @@ public sealed record JoinGameResponse(
     string? ClockRunningFor,
     DateTimeOffset? FirstMoveDeadline,
     DateTimeOffset ServerNow,
-    string? EndReason);
+    string? EndReason,
+    bool InCheck,
+    IReadOnlyList<MoveRecord> LegalMoves);
 
 public sealed record QuickMatchResponse(
     string GameId,
@@ -159,7 +170,9 @@ public sealed record QuickMatchResponse(
     string? ClockRunningFor,
     DateTimeOffset? FirstMoveDeadline,
     DateTimeOffset ServerNow,
-    string? EndReason);
+    string? EndReason,
+    bool InCheck,
+    IReadOnlyList<MoveRecord> LegalMoves);
 
 public sealed record CancelGameResponse(string GameId, bool Canceled);
 
@@ -206,6 +219,13 @@ public sealed class GameSession
     public PlayerColor? ResignedBy { get; set; }
     public MoveRecord? LastMove { get; set; }
     public int MoveCount { get; set; }
+
+    /// <summary>手番の側の合法手。着手のたびに計算し直す。</summary>
+    public IReadOnlyList<MoveRecord> LegalMoves { get; set; }
+
+    /// <summary>手番の側のキングが攻撃されているか。</summary>
+    public bool InCheck { get; set; }
+
     public DateTimeOffset LastStateChangedAt { get; set; }
     public List<RecordedGameMove> History { get; } = new();
     public bool StatsRecorded { get; set; }
@@ -249,6 +269,8 @@ public sealed class GameSession
         BlackName = blackName;
         LastWhiteHeartbeatAt = createdAt;
         LastStateChangedAt = createdAt;
+        LegalMoves = ChessRulesHelper.EnumerateLegalMoves(board, turn.CurrentPlayer);
+        InCheck = board.IsInCheck(turn.CurrentPlayer);
     }
 }
 
@@ -488,7 +510,9 @@ public sealed class GameManager
             dto.ClockRunningFor,
             dto.FirstMoveDeadline,
             dto.ServerNow,
-            dto.EndReason);
+            dto.EndReason,
+            dto.InCheck,
+            dto.LegalMoves);
     }
 
     public JoinResult JoinGame(string gameId, string? inviteCode, string? playerName = null)
@@ -851,7 +875,7 @@ public sealed class GameManager
                 return Array.Empty<MoveRecord>();
             }
 
-            return ChessRulesHelper.EnumerateLegalMoves(session.Board, session.Turn.CurrentPlayer);
+            return session.LegalMoves;
         }
     }
 
@@ -928,10 +952,22 @@ public sealed class GameManager
                 return new OperationResult(false, StatusCodes.Status400BadRequest, null, "自分の駒を選択してください。");
             }
 
-            MoveCheck check = session.Board.CanMove(from, to, session.Turn.CurrentPlayer);
-            if (!check.IsLegal)
+            if (!ChessRulesHelper.TryParsePromotion(request.Promotion, out _))
             {
-                return new OperationResult(false, StatusCodes.Status400BadRequest, null, "その移動はできません。");
+                return new OperationResult(false, StatusCodes.Status400BadRequest, null, "昇格先は Queen, Rook, Bishop, Knight のいずれかを指定してください。");
+            }
+
+            // 昇格する手で昇格先の指定がなければクイーンにする。
+            MoveRecord? move = session.LegalMoves.FirstOrDefault(m =>
+                m.FromX == from.X && m.FromY == from.Y && m.ToX == to.X && m.ToY == to.Y &&
+                m.Promotion == (m.Promotion is null ? request.Promotion : request.Promotion ?? "Queen"));
+            if (move is null)
+            {
+                return new OperationResult(
+                    false,
+                    StatusCodes.Status400BadRequest,
+                    null,
+                    session.InCheck ? "王手がかかっています。王手を防ぐ手を指してください。" : "その移動はできません。");
             }
 
             if (session.Opponent == OpponentKind.Human && session.TimeControl.HasValue)
@@ -939,7 +975,7 @@ public sealed class GameManager
                 if (!session.WhiteFirstMoveDone)
                 {
                     session.WhiteFirstMoveDone = true;
-                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    ApplyMoveAndEvaluateLocked(session, move, callerColor.Value, now);
                     if (!session.IsGameOver)
                     {
                         session.FirstMoveDeadline = now + FirstMoveTimeout;
@@ -954,7 +990,7 @@ public sealed class GameManager
                 else if (!session.BlackFirstMoveDone)
                 {
                     session.BlackFirstMoveDone = true;
-                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    ApplyMoveAndEvaluateLocked(session, move, callerColor.Value, now);
                     if (!session.IsGameOver)
                     {
                         session.FirstMoveDeadline = null;
@@ -978,7 +1014,7 @@ public sealed class GameManager
                         session.BlackRemainingMs = Math.Max(0L, (session.BlackRemainingMs ?? 0L) - elapsedMs) + session.TimeControl.Value.IncrementMs;
                     }
 
-                    ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                    ApplyMoveAndEvaluateLocked(session, move, callerColor.Value, now);
                     if (!session.IsGameOver)
                     {
                         session.ClockStartedAt = now;
@@ -992,7 +1028,7 @@ public sealed class GameManager
             }
             else
             {
-                ApplyMoveAndEvaluateLocked(session, from, to, callerColor.Value, now);
+                ApplyMoveAndEvaluateLocked(session, move, callerColor.Value, now);
             }
 
             if (!session.IsGameOver &&
@@ -1006,18 +1042,10 @@ public sealed class GameManager
                     _statsStore,
                     _randomSource);
 
-                if (aiMove is null)
+                // 合法手がなければ直前の着手で終局しているので、ここでは必ず手がある。
+                if (aiMove is not null)
                 {
-                    MarkDrawLocked(session, "NoLegalMoves", now);
-                }
-                else
-                {
-                    ApplyMoveAndEvaluateLocked(
-                        session,
-                        new Square(aiMove.FromX, aiMove.FromY),
-                        new Square(aiMove.ToX, aiMove.ToY),
-                        PlayerColor.Black,
-                        now);
+                    ApplyMoveAndEvaluateLocked(session, aiMove, PlayerColor.Black, now);
                 }
             }
 
@@ -1153,33 +1181,40 @@ public sealed class GameManager
         }
     }
 
-    private void ApplyMoveAndEvaluateLocked(GameSession session, Square from, Square to, PlayerColor mover, DateTimeOffset now)
+    private void ApplyMoveAndEvaluateLocked(GameSession session, MoveRecord move, PlayerColor mover, DateTimeOffset now)
     {
         string positionKey = ChessRulesHelper.BuildPositionKey(session.Board, mover);
-        string moveKey = ChessRulesHelper.ToMoveKey(from, to);
+        string moveKey = ChessRulesHelper.ToMoveKey(move);
         session.History.Add(new RecordedGameMove(positionKey, moveKey, mover));
 
-        session.Board.CommitMove(from, to);
-        session.LastMove = new MoveRecord(from.X, from.Y, to.X, to.Y);
+        ChessRulesHelper.TryParsePromotion(move.Promotion, out PieceKind? promotion);
+        session.Board.CommitMove(
+            new Square(move.FromX, move.FromY),
+            new Square(move.ToX, move.ToY),
+            promotion);
+        session.LastMove = move;
         session.MoveCount++;
         session.Turn.NextTurn();
         session.LastStateChangedAt = now;
 
-        PlayerColor? winner = Judge.CheckWinner(session.Board);
-        if (winner is not null)
+        PlayerColor next = session.Turn.CurrentPlayer;
+        session.LegalMoves = ChessRulesHelper.EnumerateLegalMoves(session.Board, next);
+        session.InCheck = session.Board.IsInCheck(next);
+        if (session.LegalMoves.Count > 0)
         {
-            session.Winner = winner;
+            return;
+        }
+
+        if (session.InCheck)
+        {
+            session.Winner = ChessRules.Opponent(next);
             session.EndReason = "Checkmate";
             session.Status = GameStatus.GameOver;
             RecordGameOutcomeOnceLocked(session);
             return;
         }
 
-        List<MoveRecord> nextLegalMoves = ChessRulesHelper.EnumerateLegalMoves(session.Board, session.Turn.CurrentPlayer);
-        if (nextLegalMoves.Count == 0)
-        {
-            MarkDrawLocked(session, "NoLegalMoves", now);
-        }
+        MarkDrawLocked(session, "Stalemate", now);
     }
 
     private void MarkDrawLocked(GameSession session, string reason, DateTimeOffset now)
@@ -1474,7 +1509,9 @@ public sealed class GameManager
             dto.ClockRunningFor,
             dto.FirstMoveDeadline,
             dto.ServerNow,
-            dto.EndReason);
+            dto.EndReason,
+            dto.InCheck,
+            dto.LegalMoves);
     }
 
     private static QuickMatchResponse ToQuickMatchResponse(GameStateDto dto, string yourColor, string seatToken)
@@ -1505,7 +1542,9 @@ public sealed class GameManager
             dto.ClockRunningFor,
             dto.FirstMoveDeadline,
             dto.ServerNow,
-            dto.EndReason);
+            dto.EndReason,
+            dto.InCheck,
+            dto.LegalMoves);
     }
 
     private static GameStateDto ToDto(GameSession session, PlayerColor? yourColor, DateTimeOffset now)
@@ -1546,6 +1585,8 @@ public sealed class GameManager
             }
         }
 
+        bool isYourTurn = session.Status == GameStatus.InProgress && yourColor == session.Turn.CurrentPlayer;
+
         DateTimeOffset? firstMoveDeadline = session.Status == GameStatus.InProgress
             ? session.FirstMoveDeadline
             : null;
@@ -1575,7 +1616,9 @@ public sealed class GameManager
             clockRunningFor,
             firstMoveDeadline,
             now,
-            session.EndReason);
+            session.EndReason,
+            session.InCheck,
+            isYourTurn ? session.LegalMoves : Array.Empty<MoveRecord>());
     }
 
     public static string FormatOpponent(OpponentKind opponent)

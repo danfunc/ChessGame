@@ -18,6 +18,13 @@
     }
   };
 
+  const PROMOTION_CHOICES = [
+    { kind: "Queen", label: "クイーン" },
+    { kind: "Rook", label: "ルーク" },
+    { kind: "Bishop", label: "ビショップ" },
+    { kind: "Knight", label: "ナイト" }
+  ];
+
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
   const GAME_POLL_INTERVAL_MS = 2000;
   const LOBBY_POLL_INTERVAL_MS = 3000;
@@ -80,12 +87,16 @@
   const winnerBannerEl = document.getElementById("winner-banner");
   const gameIdEl = document.getElementById("game-id");
   const selectionInfoEl = document.getElementById("selection-info");
+  const promotionDialogEl = document.getElementById("promotion-dialog");
+  const promotionOptionsEl = document.getElementById("promotion-options");
+  const promotionCancelBtn = document.getElementById("promotion-cancel-btn");
 
   let currentView = "lobby";
   let gameState = null;
   let seatToken = null;
   let inviteCode = null;
   let selectedSquare = null;
+  let pendingPromotion = null;
   let busy = false;
   let stateEpoch = 0;
   let mutationVersion = 0;
@@ -409,6 +420,11 @@
     return gameState?.yourColor ?? null;
   }
 
+  // サーバーは自分の手番のときだけ合法手を返す。
+  function legalMovesFrom(x, y) {
+    return (gameState?.legalMoves ?? []).filter((m) => m.fromX === x && m.fromY === y);
+  }
+
   function isBoardFlipped() {
     return mySeatColor() === "Black";
   }
@@ -480,6 +496,7 @@
 
   function setView(view) {
     currentView = view;
+    closePromotionDialog();
     if (view === "lobby") {
       lobbyViewEl.hidden = false;
       gameViewEl.hidden = true;
@@ -830,7 +847,7 @@
       turnEl.textContent = "相手待ち";
       turnEl.className = "turn-value";
     } else {
-      turnEl.textContent = colorLabel(gameState.currentTurn);
+      turnEl.textContent = `${colorLabel(gameState.currentTurn)}${gameState.inCheck ? " 王手" : ""}`;
       turnEl.className = `turn-value ${gameState.currentTurn.toLowerCase()}`;
     }
 
@@ -915,6 +932,12 @@
       } else if (gameState.endReason === "Resign" && gameState.winner) {
         textSpan.textContent = `勝者: ${colorLabel(gameState.winner)}（${colorLabel(gameState.resignedBy)} が投了）`;
         winnerBannerEl.appendChild(textSpan);
+      } else if (gameState.endReason === "Checkmate" && gameState.winner) {
+        textSpan.textContent = `勝者: ${colorLabel(gameState.winner)}（チェックメイト）`;
+        winnerBannerEl.appendChild(textSpan);
+      } else if (gameState.endReason === "Stalemate") {
+        textSpan.textContent = "引き分け（ステイルメイト）";
+        winnerBannerEl.appendChild(textSpan);
       } else if (gameState.isDraw) {
         textSpan.textContent = "引き分け (Draw)";
         winnerBannerEl.appendChild(textSpan);
@@ -930,6 +953,14 @@
     selectionInfoEl.textContent = selectedSquare
       ? `選択中: ${squareNotation(selectedSquare.x, selectedSquare.y)}`
       : "選択中: なし";
+
+    syncPromotionDialog();
+
+    const targets = new Set(
+      selectedSquare
+        ? legalMovesFrom(selectedSquare.x, selectedSquare.y).map((m) => squareNotation(m.toX, m.toY))
+        : []
+    );
 
     boardEl.innerHTML = "";
     for (let rowIdx = 0; rowIdx < 8; rowIdx++) {
@@ -966,6 +997,14 @@
             "aria-label",
             `${squareNotation(x, y)} ${piece.color} ${piece.kind}`
           );
+          if (gameState.inCheck && piece.kind === "King" && piece.color === gameState.currentTurn) {
+            sqBtn.classList.add("in-check");
+          }
+        }
+
+        if (targets.has(squareNotation(x, y))) {
+          sqBtn.classList.add(piece ? "legal-capture" : "legal-target");
+          sqBtn.setAttribute("aria-label", `${sqBtn.getAttribute("aria-label")} 移動できます`);
         }
 
         sqBtn.addEventListener("click", () => onSquareClick(x, y));
@@ -1280,7 +1319,75 @@
       return;
     }
 
-    await sendMove(selectedSquare.x, selectedSquare.y, x, y);
+    await tryMove(selectedSquare.x, selectedSquare.y, x, y);
+  }
+
+  async function tryMove(fromX, fromY, toX, toY) {
+    const candidates = legalMovesFrom(fromX, fromY).filter((m) => m.toX === toX && m.toY === toY);
+    if (candidates.length === 0) {
+      showError(
+        gameState.inCheck
+          ? "王手がかかっています。王手を防ぐ手を指してください。"
+          : "その駒はそこへ動かせません。"
+      );
+      return;
+    }
+
+    showError("");
+    if (candidates.some((m) => m.promotion)) {
+      openPromotionDialog({ fromX, fromY, toX, toY });
+      return;
+    }
+    await sendMove(fromX, fromY, toX, toY, null);
+  }
+
+  function openPromotionDialog(move) {
+    const color = mySeatColor();
+    pendingPromotion = { ...move, gameId: gameState.gameId, moveCount: gameState.moveCount };
+    promotionOptionsEl.innerHTML = "";
+    for (const { kind, label } of PROMOTION_CHOICES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "promotion-option";
+      btn.dataset.kind = kind;
+      btn.setAttribute("aria-label", label);
+      const symbol = document.createElement("span");
+      symbol.className = color === "White" ? "piece-white" : "piece-black";
+      symbol.textContent = PIECE_SYMBOLS[color][kind];
+      const caption = document.createElement("span");
+      caption.className = "promotion-caption";
+      caption.textContent = label;
+      btn.append(symbol, caption);
+      btn.addEventListener("click", () => {
+        const chosen = pendingPromotion;
+        closePromotionDialog();
+        if (chosen && !busy) {
+          sendMove(chosen.fromX, chosen.fromY, chosen.toX, chosen.toY, kind);
+        }
+      });
+      promotionOptionsEl.appendChild(btn);
+    }
+    promotionDialogEl.showModal();
+  }
+
+  function closePromotionDialog() {
+    pendingPromotion = null;
+    if (promotionDialogEl.open) {
+      promotionDialogEl.close();
+    }
+  }
+
+  // 選んでいる間に時間切れなどで局面が変わったら閉じる。
+  function syncPromotionDialog() {
+    if (
+      pendingPromotion &&
+      (!gameState ||
+        gameState.isGameOver ||
+        gameState.gameId !== pendingPromotion.gameId ||
+        gameState.moveCount !== pendingPromotion.moveCount)
+    ) {
+      closePromotionDialog();
+    }
   }
 
   function confirmReplaceResumeGame() {
@@ -1788,7 +1895,7 @@
     }
   }
 
-  async function sendMove(fromX, fromY, toX, toY) {
+  async function sendMove(fromX, fromY, toX, toY, promotion) {
     mutationVersion++;
     busy = true;
     render();
@@ -1803,7 +1910,7 @@
       const res = await fetch(`/api/games/${encodeURIComponent(gameState.gameId)}/move`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ fromX, fromY, toX, toY })
+        body: JSON.stringify({ fromX, fromY, toX, toY, promotion })
       });
       if (opEpoch !== stateEpoch) {
         return;
@@ -2030,6 +2137,10 @@
   cancelWaitingBtn.addEventListener("click", cancelWaitingGame);
   resignBtn.addEventListener("click", resignGame);
   copyInviteBtn.addEventListener("click", copyInviteLink);
+  promotionCancelBtn.addEventListener("click", closePromotionDialog);
+  promotionDialogEl.addEventListener("close", () => {
+    pendingPromotion = null;
+  });
 
   initializeApp();
 })();

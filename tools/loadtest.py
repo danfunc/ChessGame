@@ -56,7 +56,7 @@ KNOWN_END_REASONS = (
     "TimeoutVsInsufficientMaterial",
     "Resign",
     "Checkmate",
-    "NoLegalMoves",
+    "Stalemate",
 )
 ALL_END_REASONS = KNOWN_END_REASONS + ("Other",)
 

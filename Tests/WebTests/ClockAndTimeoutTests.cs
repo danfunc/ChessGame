@@ -485,55 +485,28 @@ public sealed class ClockAndTimeoutTests
 
         (CreateGameResponse w, JoinGameResponse b) = await CreateAndJoinHumanAsync(env.Client, "5+0");
 
-        // Legal sequence where Black's Queen captures all 15 non-king White pieces, leaving bare White King.
-        (bool IsWhite, int Fx, int Fy, int Tx, int Ty)[] sequence =
-        {
-            (true,  4, 1, 4, 3), // 1. W e2->e4
-            (false, 4, 6, 4, 5), // 1. B e7->e6
-            (true,  4, 0, 4, 1), // 2. W Ke1->e2
-            (false, 3, 7, 7, 3), // 2. B Qd8->h4
-            (true,  4, 1, 4, 0), // 3. W Ke2->e1
-            (false, 7, 3, 7, 1), // 3. B Qxh2 (1)
-            (true,  4, 0, 4, 1), // 4. W Ke1->e2
-            (false, 7, 1, 6, 1), // 4. B Qxg2 (2)
-            (true,  4, 1, 4, 0), // 5. W Ke2->e1
-            (false, 6, 1, 5, 1), // 5. B Qxf2 (3)
-            (true,  4, 0, 4, 1), // 6. W Ke1->e2
-            (false, 5, 1, 5, 0), // 6. B Qxf1 (4)
-            (true,  4, 1, 4, 0), // 7. W Ke2->e1
-            (false, 5, 0, 6, 0), // 7. B Qxg1 (5)
-            (true,  4, 0, 4, 1), // 8. W Ke1->e2
-            (false, 6, 0, 7, 0), // 8. B Qxh1 (6)
-            (true,  4, 1, 4, 0), // 9. W Ke2->e1
-            (false, 7, 0, 7, 3), // 9. B Qh1->h4
-            (true,  4, 0, 4, 1), // 10. W Ke1->e2
-            (false, 7, 3, 4, 3), // 10. B Qxe4 (7)
-            (true,  4, 1, 4, 0), // 11. W Ke2->e1
-            (false, 4, 3, 2, 1), // 11. B Qxc2 (8)
-            (true,  4, 0, 4, 1), // 12. W Ke1->e2
-            (false, 2, 1, 3, 1), // 12. B Qxd2 (9)
-            (true,  4, 1, 4, 0), // 13. W Ke2->e1
-            (false, 3, 1, 3, 0), // 13. B Qxd1 (10)
-            (true,  4, 0, 4, 1), // 14. W Ke1->e2
-            (false, 3, 0, 2, 0), // 14. B Qxc1 (11)
-            (true,  4, 1, 4, 0), // 15. W Ke2->e1
-            (false, 2, 0, 1, 0), // 15. B Qxb1 (12)
-            (true,  4, 0, 4, 1), // 16. W Ke1->e2
-            (false, 1, 0, 0, 0), // 16. B Qxa1 (13)
-            (true,  4, 1, 4, 0), // 17. W Ke2->e1
-            (false, 0, 0, 0, 1), // 17. B Qxa2 (14)
-            (true,  4, 0, 4, 1), // 18. W Ke1->e2
-            (false, 0, 1, 1, 1), // 18. B Qxb2 (15)
-            (true,  4, 1, 4, 0), // 19. W Ke2->e1 (Black to move vs bare White King)
-        };
+        // Legal game in which Black captures all 15 non-king White pieces (including one promotion).
+        // It ends with Black to move against a bare White King on d2.
+        const string Moves =
+            "e2e4 b8a6 f2f3 f7f5 f1e2 f5e4 h2h3 e4f3 h3h4 f3e2 h1h2 c7c6 d2d3 d7d6 h4h5 e2d1q " +
+            "e1f2 d1h5 f2f1 h5h2 c2c3 h2g2 f1e1 g2g1 e1e2 g1c1 d3d4 c1c3 b2b4 c3a1 b1c3 a1c3 " +
+            "e2d1 a6b4 a2a4 c3d4 d1c1 d4c5 c1d1 g8f6 d1e2 h7h5 e2d1 c5a5 d1e2 a5a4 e2d2";
 
         GameStateDto? lastState = null;
-        foreach (var step in sequence)
+        bool whiteToMove = true;
+        foreach (string move in Moves.Split(' '))
         {
-            string token = step.IsWhite ? w.SeatToken : b.SeatToken;
-            HttpResponseMessage res = await PostMoveAsync(env.Client, w.GameId, token, step.Fx, step.Fy, step.Tx, step.Ty);
+            HttpResponseMessage res = await PostMoveAsync(
+                env.Client,
+                w.GameId,
+                whiteToMove ? w.SeatToken : b.SeatToken,
+                move[0] - 'a',
+                move[1] - '1',
+                move[2] - 'a',
+                move[3] - '1');
             Assert.Equal(HttpStatusCode.OK, res.StatusCode);
             lastState = await res.Content.ReadFromJsonAsync<GameStateDto>();
+            whiteToMove = !whiteToMove;
         }
 
         Assert.NotNull(lastState);
@@ -544,7 +517,7 @@ public sealed class ClockAndTimeoutTests
         // Count White pieces on board: must be exactly 1 (King)
         int whitePieceCount = lastState.Board.SelectMany(r => r).Count(p => p?.Color == "White");
         Assert.Equal(1, whitePieceCount);
-        Assert.Equal("King", lastState.Board[0][4]?.Kind);
+        Assert.Equal("King", lastState.Board[1][3]?.Kind);
 
         // Advance past Black's 5m clock -> TimeoutVsInsufficientMaterial draw
         env.TimeProvider.Advance(TimeSpan.FromMinutes(5));
@@ -595,15 +568,15 @@ public sealed class ClockAndTimeoutTests
         Assert.Equal("Resign", resigned.EndReason);
         Assert.Equal("White", resigned.Winner);
 
-        // Checkmate (King capture)
+        // Checkmate
         (CreateGameResponse mw, JoinGameResponse mb) = await CreateAndJoinHumanAsync(env.Client);
         Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 4, 1, 4, 3)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mb.SeatToken, 4, 6, 4, 4)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 3, 0, 7, 4)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mb.SeatToken, 0, 6, 0, 5)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 7, 4, 5, 6)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 5, 0, 2, 3)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await PostMoveAsync(env.Client, mw.GameId, mb.SeatToken, 1, 6, 1, 5)).StatusCode);
-        GameStateDto? mated = await (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 5, 6, 4, 7))
+        GameStateDto? mated = await (await PostMoveAsync(env.Client, mw.GameId, mw.SeatToken, 7, 4, 5, 6))
             .Content.ReadFromJsonAsync<GameStateDto>();
         Assert.NotNull(mated);
         Assert.True(mated.IsGameOver);

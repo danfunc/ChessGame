@@ -703,3 +703,70 @@ body {
   color: var(--text);
   overflow-wrap: anywhere;
 }
+
+.square.in-check {
+  background: #e5533d;
+}
+
+.square.legal-target::after {
+  content: "";
+  position: absolute;
+  width: 28%;
+  height: 28%;
+  border-radius: 50%;
+  background: rgba(20, 83, 45, 0.5);
+  pointer-events: none;
+}
+
+.square.legal-capture::after {
+  content: "";
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  border: 4px solid rgba(20, 83, 45, 0.6);
+  pointer-events: none;
+}
+
+.promotion-dialog {
+  border: none;
+  border-radius: 8px;
+  padding: 20px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: center;
+}
+
+.promotion-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.promotion-options {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.promotion-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: none;
+  border-radius: 6px;
+  background: var(--dark-sq);
+  font-size: 2.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.promotion-option:hover,
+.promotion-option:focus-visible {
+  outline: 3px solid var(--accent);
+}
+
+.promotion-caption {
+  font-size: 0.75rem;
+  color: #16181d;
+}

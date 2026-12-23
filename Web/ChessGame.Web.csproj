@@ -19,6 +19,7 @@
     <Compile Include="../Board/**/*.cs" LinkBase="Domain/Board" />
     <Compile Include="../Piece/Piece.cs" Link="Domain/Piece/Piece.cs" />
     <Compile Include="../GameManagement/Turn.cs" Link="Domain/GameManagement/Turn.cs" />
+    <Compile Include="../GameManagement/GameStatus.cs" Link="Domain/GameManagement/GameStatus.cs" />
     <Compile Include="../GameManagement/Judge.cs" Link="Domain/GameManagement/Judge.cs" />
     <Compile Include="../GameManagement/karinokoma.cs" Link="Domain/GameManagement/karinokoma.cs" />
   </ItemGroup>

@@ -660,7 +660,7 @@ public sealed class ChessAiAndDbTests
         using var env = await IsolatedAppScope.StartAsync(randomSeed: 7);
         MoveStatsStore statsStore = env.App.Services.GetRequiredService<MoveStatsStore>();
 
-        // 1. Play a full game ending in White capturing Black's King
+        // 1. Play a full game ending in checkmate
         CreateGameResponse white = await CreateGameAsync(env.Client, "human");
         JoinGameResponse black = await JoinGameAsync(env.Client, white.GameId, white.InviteCode!);
 
@@ -671,15 +671,15 @@ public sealed class ChessAiAndDbTests
         initialBoard.CommitMove(new Square(4, 1), new Square(4, 3));
         string blackReplyPosKey = ChessRulesHelper.BuildPositionKey(initialBoard, PlayerColor.Black);
 
-        // 1. W e2->e4, 2. B e7->e5, 3. W Qd1->h5, 4. B a7->a6, 5. W Qh5->f7, 6. B b7->b6, 7. W Qf7->e8 (captures King)
+        // 1. W e2->e4, 2. B e7->e5, 3. W Qd1->h5, 4. B a7->a6, 5. W Bf1->c4, 6. B b7->b6, 7. W Qh5xf7#
         Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, white.SeatToken, 4, 1, 4, 3)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, black.SeatToken, 4, 6, 4, 4)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, white.SeatToken, 3, 0, 7, 4)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, black.SeatToken, 0, 6, 0, 5)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, white.SeatToken, 7, 4, 5, 6)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, white.SeatToken, 5, 0, 2, 3)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await MoveAsync(env.Client, white.GameId, black.SeatToken, 1, 6, 1, 5)).StatusCode);
 
-        HttpResponseMessage mateRes = await MoveAsync(env.Client, white.GameId, white.SeatToken, 5, 6, 4, 7);
+        HttpResponseMessage mateRes = await MoveAsync(env.Client, white.GameId, white.SeatToken, 7, 4, 5, 6);
         Assert.Equal(HttpStatusCode.OK, mateRes.StatusCode);
         GameStateDto? endState = await mateRes.Content.ReadFromJsonAsync<GameStateDto>();
         Assert.NotNull(endState);
